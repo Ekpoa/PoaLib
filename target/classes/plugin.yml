@@ -14,3 +14,11 @@ softdepend:
 commands:
   poalibtestcommand:
       permission: poa.libtestcommand
+  reloadpoalib:
+    description: Reloads the PoaWurstSupport UUID list.
+    usage: /reloadpoalib
+    permission: poa.reloadpoalib
+permissions:
+  poa.reloadpoalib:
+    description: Allows reloading the PoaWurstSupport UUID list.
+    default: op

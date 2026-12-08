@@ -10,6 +10,7 @@ poa\poalib\entity\SpawnEntity.class
 poa\poalib\wurstsupport\PoaEnchantManager.class
 poa\poalib\displays\Displays$1.class
 poa\poalib\blockutil\Locations.class
+poa\poalib\commands\ReloadPoaLibCommand.class
 poa\poalib\advancements\AdvancementToast$ToastBuilder.class
 poa\poalib\packetutil\poask\ChangeIP12111.class
 poa\poalib\packetutil\poask\packets\SendPayloadPacket12111.class

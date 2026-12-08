@@ -10,6 +10,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.java.JavaPlugin;
+import poa.poalib.commands.ReloadPoaLibCommand;
 import poa.poalib.commands.TestCommand;
 import poa.poalib.packetutil.persistentfakeblock.PersistentFakeBlockEvents;
 import poa.poalib.placeholders.ActualPlaceholder;
@@ -301,6 +302,11 @@ public final class PoaLib extends JavaPlugin {
         PluginCommand command = getCommand("poalibtestcommand");
         if (command != null) {
             command.setExecutor(new TestCommand());
+        }
+
+        PluginCommand reloadCommand = getCommand("reloadpoalib");
+        if (reloadCommand != null) {
+            reloadCommand.setExecutor(new ReloadPoaLibCommand(this));
         }
     }
 
