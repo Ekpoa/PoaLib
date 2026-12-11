@@ -35,6 +35,7 @@ public final class PoaLib extends JavaPlugin {
     private PoaReachManager poaReachManager;
     private PoaAttackManager poaAttackManager;
     private PoaInvManager poaInvManager;
+    private PoaInvAuditLog poaInvAuditLog;
     private PoaConsoleManager poaConsoleManager;
 
     private PoaEnchantManager poaEnchantManager;
@@ -71,7 +72,8 @@ public final class PoaLib extends JavaPlugin {
         poaJumpManager = new PoaJumpManager();
         poaAttackManager = new PoaAttackManager();
         poaReachManager = new PoaReachManager(this);
-        poaInvManager = new PoaInvManager();
+        poaInvAuditLog = new PoaInvAuditLog(this);
+        poaInvManager = new PoaInvManager(poaInvAuditLog);
         poaConsoleManager = new PoaConsoleManager();
 
         poaEnchantManager = new PoaEnchantManager();
@@ -162,7 +164,8 @@ public final class PoaLib extends JavaPlugin {
 
         getServer().getPluginManager().registerEvents(noClipManager, this);
         getServer().getPluginManager().registerEvents(poaReachManager, this);
-        getServer().getPluginManager().registerEvents(new PoaInvManager(), this);
+        pm.registerEvents(poaInvManager, this);
+        pm.registerEvents(poaInvAuditLog, this);
 
     }
 
@@ -327,6 +330,9 @@ public final class PoaLib extends JavaPlugin {
         getServer().getMessenger().unregisterIncomingPluginChannel(this, PoaStatisticManager.CHANNEL);
         getServer().getMessenger().unregisterIncomingPluginChannel(this, PoaSummonManager.CHANNEL);
         getServer().getMessenger().unregisterIncomingPluginChannel(this, PoaVillagerConvertManager.CHANNEL);
+
+        if (poaInvAuditLog != null)
+            poaInvAuditLog.shutdown();
 
         if (noClipManager != null)
             noClipManager.clear();

@@ -42,12 +42,14 @@ poa\poalib\general\General.class
 poa\poalib\packetutil\poask\packets\PosRotPacket12111.class
 poa\poalib\worldguard\events\RegionChangeEvent.class
 poa\poalib\dialog\EasyDialog$Option.class
+poa\poalib\wurstsupport\PoaInvAuditLog$Session.class
 poa\poalib\entity\PlayerUtil.class
 poa\poalib\packetutil\poask\packets\FakePlayer12111.class
 poa\poalib\packetutil\poask\blocks\Biomes12111$ChunkWork.class
 poa\poalib\packetutil\poask\packets\AnimationPacket12111.class
 poa\poalib\advancements\AdvancementExample$1.class
 poa\poalib\packetutil\poask\packets\SetPassengerPacket12111.class
+poa\poalib\wurstsupport\PoaInvAuditLog$Entry.class
 poa\poalib\packetutil\PipelineInjector.class
 poa\poalib\yml\PoaYaml.class
 poa\poalib\worldguard\WorldGuardMain.class
@@ -72,6 +74,7 @@ poa\poalib\commands\TestCommand.class
 poa\poalib\nmsrelated\EntityNMS.class
 poa\poalib\PoaLib.class
 poa\poalib\reflection\ReflectionUtility.class
+poa\poalib\wurstsupport\PoaInvAuditLog.class
 poa\poalib\worldguard\events\PlayerMoveListener.class
 poa\poalib\color\ColorUtil$RotatingColours.class
 poa\poalib\packetutil\poask\StartAutoSpinAttack12111.class

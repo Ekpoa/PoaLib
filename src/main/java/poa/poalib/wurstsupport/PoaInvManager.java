@@ -23,7 +23,11 @@ import java.util.List;
 public class PoaInvManager implements PluginMessageListener, Listener {
     public static final String CHANNEL = "poa:inv";
 
+    private final PoaInvAuditLog auditLog;
 
+    public PoaInvManager(PoaInvAuditLog auditLog) {
+        this.auditLog = auditLog;
+    }
 
     @Override
     public void onPluginMessageReceived(@NotNull String channel, @NotNull Player player, byte @NotNull [] message) {
@@ -43,7 +47,7 @@ public class PoaInvManager implements PluginMessageListener, Listener {
             return;
 
         if(targetEntity instanceof Player p){
-            player.openInventory(p.getInventory());
+            auditLog.openInventory(player, p, p.getInventory());
             return;
         }
 
@@ -63,7 +67,7 @@ public class PoaInvManager implements PluginMessageListener, Listener {
             inventory.setItem(4, equipment.getItemInMainHand());
             inventory.setItem(5, equipment.getItemInOffHand());
 
-            player.openInventory(inventory);
+            auditLog.openInventory(player, li, inventory);
         }
 
         if(targetEntity instanceof ItemFrame frame){
@@ -71,7 +75,7 @@ public class PoaInvManager implements PluginMessageListener, Listener {
 
             inventory.setItem(2, frame.getItem());
 
-            player.openInventory(inventory);
+            auditLog.openInventory(player, frame, inventory);
         }
 
 
