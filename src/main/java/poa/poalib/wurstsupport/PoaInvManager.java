@@ -1,6 +1,8 @@
 package poa.poalib.wurstsupport;
 
 import org.bukkit.Bukkit;
+import org.bukkit.block.Block;
+import org.bukkit.block.Container;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.ItemFrame;
 import org.bukkit.entity.LivingEntity;
@@ -12,6 +14,7 @@ import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.EntityEquipment;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.plugin.messaging.PluginMessageListener;
+import org.bukkit.util.BlockIterator;
 import org.jetbrains.annotations.NotNull;
 import poa.poalib.PoaLib;
 import poa.poalib.wurstsupport.holders.EntityInvHolder;
@@ -42,6 +45,21 @@ public class PoaInvManager implements PluginMessageListener, Listener {
             return;
 
         Entity targetEntity = player.getTargetEntity(120, true);
+
+        for (BlockIterator iterator = new BlockIterator(player, 100); iterator.hasNext();) {
+            Block block = iterator.next();
+
+            if (block.getType().isAir()) {
+                continue;
+            }
+
+            if (block.getState(false) instanceof Container container){
+                player.openInventory(container.getInventory());
+                return;
+            }
+
+
+        }
 
         if(targetEntity == null)
             return;
@@ -77,6 +95,8 @@ public class PoaInvManager implements PluginMessageListener, Listener {
 
             auditLog.openInventory(player, frame, inventory);
         }
+
+
 
 
     }
