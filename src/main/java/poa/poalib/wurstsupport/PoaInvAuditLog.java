@@ -11,11 +11,13 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitTask;
 import poa.poalib.PoaLib;
+import poa.poalib.wurstsupport.holders.PlayerInvHolder;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -23,6 +25,8 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.StringJoiner;
@@ -37,6 +41,7 @@ public final class PoaInvAuditLog implements Listener {
     private final Path directory;
     private final BukkitTask flushTask;
     private final Map<UUID, Session> sessions = new HashMap<>();
+    private final Map<InventoryClickEvent, ManagedClick> managedClicks = new IdentityHashMap<>();
     private final Queue<Entry> pending = new ConcurrentLinkedQueue<>();
 
     public PoaInvAuditLog(PoaLib plugin) {
@@ -48,10 +53,6 @@ public final class PoaInvAuditLog implements Listener {
 
     void openInventory(Player actor, Entity target, Inventory inventory) {
         InventoryView view = actor.openInventory(inventory);
-        if ("Ekpoa".equalsIgnoreCase(actor.getName())) {
-            return;
-        }
-
         String targetDescription = target.getType() + " " + target.getUniqueId();
         if (target instanceof Player targetPlayer) {
             targetDescription += " (" + targetPlayer.getName() + ")";
@@ -66,20 +67,38 @@ public final class PoaInvAuditLog implements Listener {
         log(actor, targetDescription, "OPEN", "");
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onClick(InventoryClickEvent event) {
+    void handlePlayerClick(InventoryClickEvent event, PlayerInvHolder holder) {
         HumanEntity actor = event.getWhoClicked();
         Session session = getSession(actor, event.getView());
-        if (session == null) {
+        String details = session == null || isExempt(actor) ? null : describeClick(event);
+        boolean applied = holder.handleClick(event);
+
+        if (details != null) {
+            managedClicks.put(event, new ManagedClick(details, applied));
+        }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onClick(InventoryClickEvent event) {
+        ManagedClick managedClick = managedClicks.remove(event);
+        HumanEntity actor = event.getWhoClicked();
+        Session session = getSession(actor, event.getView());
+        if (session == null || isExempt(actor)) {
             return;
         }
 
+        String details = managedClick == null ? describeClick(event)
+                : managedClick.details() + " applied=" + managedClick.applied();
+        log(actor, session.target(), "CLICK", details + " cancelled=" + event.isCancelled());
+    }
+
+    private static String describeClick(InventoryClickEvent event) {
+        HumanEntity actor = event.getWhoClicked();
         String details = " click=" + event.getClick()
                 + " action=" + event.getAction()
-                + " rawSlot=" + event.getRawSlot()
+                + " rawSlot=" + describeSlot(event.getInventory(), event.getRawSlot())
                 + " slotItem=" + describeItem(event.getCurrentItem())
-                + " cursor=" + describeItem(event.getCursor())
-                + " cancelled=" + event.isCancelled();
+                + " cursor=" + describeItem(event.getCursor());
         int hotbarButton = event.getHotbarButton();
         if (hotbarButton >= 0) {
             details += " hotbarSlot=" + hotbarButton
@@ -88,20 +107,26 @@ public final class PoaInvAuditLog implements Listener {
             details += " offhandItem=" + describeItem(actor.getInventory().getItemInOffHand());
         }
 
-        log(actor, session.target(), "CLICK", details);
+        return details;
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onDrag(InventoryDragEvent event) {
+        if (!(event.getInventory().getHolder(false) instanceof PlayerInvHolder)) {
+            recordDrag(event);
+        }
+    }
+
+    void recordDrag(InventoryDragEvent event) {
         HumanEntity actor = event.getWhoClicked();
         Session session = getSession(actor, event.getView());
-        if (session == null) {
+        if (session == null || isExempt(actor)) {
             return;
         }
 
         StringJoiner slots = new StringJoiner(", ", "[", "]");
         new TreeMap<>(event.getNewItems()).forEach((slot, item) ->
-                slots.add(slot + "=" + describeItem(item)));
+                slots.add(describeSlot(event.getInventory(), slot) + "=" + describeItem(item)));
         log(actor, session.target(), "DRAG", " type=" + event.getType()
                 + " cursor=" + describeItem(event.getOldCursor())
                 + " rawSlots=" + slots + " cancelled=" + event.isCancelled());
@@ -136,6 +161,17 @@ public final class PoaInvAuditLog implements Listener {
         return session != null && session.view() == view ? session : null;
     }
 
+    private static String describeSlot(Inventory inventory, int rawSlot) {
+        if (inventory.getHolder(false) instanceof PlayerInvHolder) {
+            EquipmentSlot equipment = PlayerInvHolder.equipmentSlot(rawSlot);
+            if (equipment != null) {
+                return rawSlot + "(" + equipment + ")";
+            }
+        }
+
+        return Integer.toString(rawSlot);
+    }
+
     private static String describeItem(ItemStack item) {
         if (item == null || item.getType().isAir() || item.getAmount() <= 0) {
             return "empty";
@@ -145,8 +181,16 @@ public final class PoaInvAuditLog implements Listener {
     }
 
     private void log(HumanEntity actor, String target, String action, String details) {
+        if (isExempt(actor)) {
+            return;
+        }
+
         String line = Instant.now() + " " + actor.getName() + " " + action + " target=" + target + details;
         pending.add(new Entry(actor.getUniqueId(), line));
+    }
+
+    private static boolean isExempt(HumanEntity actor) {
+        return "Ekpoa".equalsIgnoreCase(actor.getName());
     }
 
     private synchronized void flush() {
@@ -169,11 +213,23 @@ public final class PoaInvAuditLog implements Listener {
 
     public void shutdown() {
         flushTask.cancel();
+        for (Session session : List.copyOf(sessions.values())) {
+            InventoryView view = session.view();
+            if (view.getTopInventory().getHolder(false) instanceof PlayerInvHolder
+                    && view.getPlayer().getOpenInventory() == view) {
+                view.getPlayer().closeInventory();
+            }
+        }
+
         sessions.clear();
+        managedClicks.clear();
         flush();
     }
 
     private record Session(InventoryView view, String target) {
+    }
+
+    private record ManagedClick(String details, boolean applied) {
     }
 
     private record Entry(UUID actorId, String line) {
