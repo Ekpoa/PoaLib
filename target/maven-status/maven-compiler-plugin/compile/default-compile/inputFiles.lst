@@ -31,6 +31,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\WorldGuardMain.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\events\PlayerMoveListener.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaSummonManager.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\DisplayGroup.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\messages\Log.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\guardian\GuardianBeam12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\placeholders\CustomPlaceholderEvent.java
@@ -47,6 +48,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\economy\Economy.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\nmsrelated\RefreshChunks.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\blocks\SetFast12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\entity\SpawnEntity.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\LargeMessage.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\StartAutoSpinAttack12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\math\Cardial.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\blocks\Biomes12111.java
@@ -58,17 +60,23 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\yml\PoaYaml.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\reflection\ReflectionUtility.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaGiveManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaStatisticManager.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\EditorWire.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\blockutil\Locations.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\EditorRequests.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaGamemodeManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaJumpManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\Particles.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\ItemCooldown12111.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\ServerDisplayBackend.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\commands\TimeInput.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\BlockStateFormat.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\DisplayState.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\messages\Messages.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\tabcomplete\EasyTabComplete.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\ChannelHandler.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\HeadRotPacket12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\BlocksInRegion.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\DisplayBackend.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\TeleportPacket12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\placeholders\ActualPlaceholder.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaAttackManager.java
@@ -80,6 +88,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\holders\PlayerInvHolder.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\events\RegionChangeEvent.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\SetEquipmentPacket12111.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\PoaItemEditorSupport.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\Metadata12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\persistentfakeblock\PersistentFakeBlock.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\PipelineInjector.java

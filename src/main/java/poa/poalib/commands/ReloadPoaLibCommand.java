@@ -7,6 +7,7 @@ import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.jetbrains.annotations.NotNull;
 import poa.poalib.PoaLib;
+import poa.poalib.PoaItemEditorSupport.PoaItemEditorSupport;
 
 import java.io.File;
 import java.io.IOException;
@@ -33,8 +34,8 @@ public final class ReloadPoaLibCommand implements CommandExecutor {
         try {
             diskConfig.load(new File(plugin.getDataFolder(), "config.yml"));
         } catch (IOException | InvalidConfigurationException exception) {
-            plugin.getLogger().log(Level.WARNING, "Could not reload the PoaWurstSupport UUID list.", exception);
-            sender.sendMessage("Could not reload PoaWurstSupport. Check the server log for details.");
+            plugin.getLogger().log(Level.WARNING, "Could not reload the support UUID lists.", exception);
+            sender.sendMessage("Could not reload support UUID lists. Check the server log for details.");
             return true;
         }
 
@@ -43,8 +44,15 @@ public final class ReloadPoaLibCommand implements CommandExecutor {
             return true;
         }
 
+        String editorKey = PoaItemEditorSupport.CONFIG_KEY;
+        if (diskConfig.contains(editorKey) && !diskConfig.isList(editorKey)) {
+            sender.sendMessage(editorKey + " must be a YAML list in config.yml. Use [] to clear it.");
+            return true;
+        }
+
+        plugin.getConfig().set(editorKey, diskConfig.getStringList(editorKey));
         plugin.getConfig().set(WURST_SUPPORT_KEY, diskConfig.getStringList(WURST_SUPPORT_KEY));
-        sender.sendMessage("Reloaded the PoaWurstSupport UUID list.");
+        sender.sendMessage("Reloaded PoaWurstSupport and PoaItemEditorSupport UUID lists.");
         return true;
     }
 }

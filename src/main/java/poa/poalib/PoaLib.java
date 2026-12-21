@@ -17,6 +17,8 @@ import poa.poalib.placeholders.ActualPlaceholder;
 import poa.poalib.worldguard.WorldGuardMain;
 import poa.poalib.worldguard.events.PlayerMoveListener;
 import poa.poalib.wurstsupport.*;
+import poa.poalib.PoaItemEditorSupport.PoaItemEditorSupport;
+import java.util.List;
 
 import java.util.logging.Level;
 
@@ -30,6 +32,7 @@ public final class PoaLib extends JavaPlugin {
     public static Permission perms;
     private static boolean worldGuardReady;
 
+    private PoaItemEditorSupport poaItemEditorSupport;
     private NoClipManager noClipManager;
     private PoaJumpManager poaJumpManager;
     private PoaReachManager poaReachManager;
@@ -52,6 +55,10 @@ public final class PoaLib extends JavaPlugin {
     public void onEnable() {
         LIB_INSTANCE = this;
         saveDefaultConfig();
+        if (!getConfig().contains(PoaItemEditorSupport.CONFIG_KEY, true)) {
+            getConfig().set(PoaItemEditorSupport.CONFIG_KEY, List.of());
+            saveConfig();
+        }
 
         setupEconomy();
         setupPermissions();
@@ -166,6 +173,9 @@ public final class PoaLib extends JavaPlugin {
         getServer().getPluginManager().registerEvents(poaReachManager, this);
         pm.registerEvents(poaInvManager, this);
         pm.registerEvents(poaInvAuditLog, this);
+
+        poaItemEditorSupport = new PoaItemEditorSupport(this);
+        poaItemEditorSupport.enable();
 
     }
 
@@ -315,6 +325,8 @@ public final class PoaLib extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (poaItemEditorSupport != null) poaItemEditorSupport.disable();
+
         getServer().getMessenger().unregisterIncomingPluginChannel(this, NoClipManager.CHANNEL);
         getServer().getMessenger().unregisterIncomingPluginChannel(this, PoaJumpManager.CHANNEL);
         getServer().getMessenger().unregisterIncomingPluginChannel(this, PoaReachManager.CHANNEL);

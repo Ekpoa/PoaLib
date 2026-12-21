@@ -1,0 +1,214 @@
+package poa.poalib.PoaItemEditorSupport;
+
+import com.google.gson.*;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.NbtOps;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.ItemStack;
+import org.bukkit.craftbukkit.entity.CraftPlayer;
+import org.bukkit.entity.Player;
+
+import java.util.*;
+import java.util.function.Supplier;
+
+/** Parse detached requests off-thread, then perform world access only on the server thread. */
+final class EditorRequests {
+    @FunctionalInterface
+    interface Prepared {
+        Supplier<JsonElement> execute(Player player);
+    }
+
+    static Prepared prepare(JsonObject json) {
+        String op = json.get("op").getAsString();
+        float yaw = json.has("yaw") ? json.get("yaw").getAsFloat() : 0;
+        float pitch = json.has("pitch") ? json.get("pitch").getAsFloat() : 0;
+        if (!Float.isFinite(yaw) || !Float.isFinite(pitch))
+            throw new IllegalArgumentException("Invalid camera angles");
+        var view = new DisplayGroup.ViewAngles(yaw, pitch);
+        return switch (op) {
+            case "hello" -> player -> () -> new JsonPrimitive(true);
+            case "read" -> {
+                UUID id = id(json);
+                yield player -> {
+                    DisplayState state = backend(player, view).read(id).join();
+                    return () -> EditorWire.state(state);
+                };
+            }
+            case "patch" -> {
+                UUID id = id(json);
+                CompoundTag fields = fields(json);
+                Set<String> removals = new LinkedHashSet<>();
+                for (JsonElement element : json.getAsJsonArray("removals")) {
+                    String key = element.getAsString();
+                    if (!DisplayState.EDITABLE.contains(key))
+                        throw new IllegalArgumentException("Unsupported display property");
+                    removals.add(key);
+                }
+                DisplayGroup baseline = EditorWire.group(json.get("baseline"));
+                yield player -> result(backend(player, view).patch(id, fields, removals, baseline).join());
+            }
+            case "restore" -> {
+                DisplayState state = state(json);
+                boolean recreate = json.get("recreate").getAsBoolean();
+                yield player -> result(backend(player, view).restore(state, recreate).join());
+            }
+            case "create" -> {
+                DisplayState.Kind kind = DisplayState.Kind.valueOf(json.get("kind").getAsString());
+                var position = EditorWire.position(json.get("position"));
+                CompoundTag fields = fields(json);
+                yield player -> result(backend(player, view).create(kind, position, fields).join());
+            }
+            case "delete" -> {
+                UUID id = id(json);
+                yield player -> result(backend(player, view).delete(id).join());
+            }
+            case "group" -> {
+                UUID id = id(json);
+                double range = json.get("range").getAsDouble();
+                yield player -> result(backend(player, view).groupNearby(id, range).join());
+            }
+            case "ungroup" -> {
+                UUID id = id(json);
+                yield player -> result(backend(player, view).ungroup(id).join());
+            }
+            case "duplicate" -> {
+                DisplayState state = state(json);
+                yield player -> result(backend(player, view).duplicate(state).join());
+            }
+            case "capture" -> {
+                DisplayState state = state(json);
+                yield player -> {
+                    DisplayGroup group = backend(player, view).captureTemplate(state).join();
+                    return () -> EditorWire.group(group);
+                };
+            }
+            case "spawn" -> {
+                DisplayGroup group = Objects.requireNonNull(EditorWire.group(json.get("group")));
+                yield player -> result(backend(player, view).spawnTemplate(group).join());
+            }
+            case "replay" -> {
+                DisplayGroup expected = Objects.requireNonNull(EditorWire.group(json.get("expected")));
+                DisplayGroup target = Objects.requireNonNull(EditorWire.group(json.get("target")));
+                yield player -> {
+                    backend(player, view).replayGroup(expected, target).join();
+                    return () -> JsonNull.INSTANCE;
+                };
+            }
+            case "give" -> {
+                CompoundTag item = EditorWire.compound(json.get("item").getAsString());
+                int amount = json.get("quantity").getAsBigDecimal().intValueExact();
+                if (amount < 1 || amount > 1_000_000) throw new IllegalArgumentException("Invalid quantity");
+                yield player -> {
+                    give(player, item, amount);
+                    return () -> new JsonPrimitive("Server gave " + amount + " item(s)");
+                };
+            }
+            case "equip" -> {
+                JsonObject slots = json.getAsJsonObject("slots");
+                if (slots.size() < 1 || slots.size() > 41) throw new IllegalArgumentException("Invalid inventory slot count");
+                Map<Integer, CompoundTag> items = new LinkedHashMap<>();
+                for (var entry : slots.entrySet()) {
+                    int slot = Integer.parseInt(entry.getKey());
+                    if (slot < 5 || slot > 45 || items.containsKey(slot))
+                        throw new IllegalArgumentException("Invalid inventory slot");
+                    items.put(slot, EditorWire.compound(entry.getValue().getAsString()));
+                }
+                yield player -> {
+                    equip(player, items);
+                    return () -> new JsonPrimitive("Server updated " + items.size() + " inventory slot(s)");
+                };
+            }
+            default -> throw new IllegalArgumentException("Unsupported editor operation");
+        };
+    }
+
+    private static ServerDisplayBackend backend(Player player, DisplayGroup.ViewAngles view) {
+        return new ServerDisplayBackend(player, view);
+    }
+
+    private static Supplier<JsonElement> result(DisplayBackend.Change change) {
+        return () -> EditorWire.change(change);
+    }
+
+    private static UUID id(JsonObject json) {
+        return UUID.fromString(json.get("id").getAsString());
+    }
+
+    private static DisplayState state(JsonObject json) {
+        return Objects.requireNonNull(EditorWire.state(json.get("state")));
+    }
+
+    private static CompoundTag fields(JsonObject json) {
+        CompoundTag fields = EditorWire.compound(json.get("fields").getAsString());
+        for (String key : fields.keySet())
+            if (!DisplayState.EDITABLE.contains(key))
+                throw new IllegalArgumentException("Unsupported display field: " + key);
+        BlockStateFormat.normalize(fields);
+        return fields;
+    }
+
+    private static ServerPlayer inventoryPlayer(Player player) {
+        ServerPlayer handle = ((CraftPlayer) player).getHandle();
+        if (handle.containerMenu != handle.inventoryMenu)
+            throw new IllegalArgumentException("Close the other inventory first");
+        return handle;
+    }
+
+    private static ItemStack item(ServerPlayer player, CompoundTag data) {
+        var ops = player.registryAccess().createSerializationContext(NbtOps.INSTANCE);
+        ItemStack stack = ItemStack.OPTIONAL_CODEC.parse(ops, data).getOrThrow();
+        if (!stack.isEmpty()) {
+            ItemStack.validateStrict(stack).getOrThrow();
+            if (!stack.isItemEnabled(player.level().enabledFeatures()))
+                throw new IllegalArgumentException("Item is disabled in this world");
+        }
+        return stack;
+    }
+
+    private static void equip(Player player, Map<Integer, CompoundTag> items) {
+        ServerPlayer handle = inventoryPlayer(player);
+        Map<Integer, ItemStack> changes = new LinkedHashMap<>();
+        items.forEach((slot, value) -> changes.put(slot, item(handle, value)));
+        apply(handle, changes);
+    }
+
+    private static void give(Player player, CompoundTag data, int quantity) {
+        ServerPlayer handle = inventoryPlayer(player);
+        ItemStack stack = item(handle, data);
+        if (stack.isEmpty()) throw new IllegalArgumentException("Cannot give an empty item");
+        Map<Integer, ItemStack> changes = new LinkedHashMap<>();
+        int remaining = quantity;
+        for (int pass = 0; pass < 2 && remaining > 0; pass++) {
+            for (int slot = 9; slot <= 44 && remaining > 0; slot++) {
+                ItemStack current = handle.inventoryMenu.getSlot(slot).getItem();
+                boolean empty = current.isEmpty();
+                if (pass == 0 && (empty || !ItemStack.isSameItemSameComponents(current, stack))) continue;
+                if (pass == 1 && !empty) continue;
+                int count = empty ? 0 : current.getCount();
+                int add = Math.min(remaining, stack.getMaxStackSize() - count);
+                if (add > 0) {
+                    changes.put(slot, stack.copyWithCount(count + add));
+                    remaining -= add;
+                }
+            }
+        }
+        if (remaining != 0) throw new IllegalArgumentException("Not enough inventory space");
+        apply(handle, changes);
+    }
+
+    private static void apply(ServerPlayer player, Map<Integer, ItemStack> changes) {
+        // All destination items and capacity were validated before changing any slot.
+        Map<Integer, ItemStack> old = new LinkedHashMap<>();
+        changes.forEach((slot, stack) -> old.put(slot, player.inventoryMenu.getSlot(slot).getItem().copy()));
+        try {
+            changes.forEach((slot, stack) -> player.inventoryMenu.getSlot(slot).set(stack.copy()));
+            player.getInventory().setChanged();
+            player.inventoryMenu.broadcastChanges();
+        } catch (RuntimeException error) {
+            old.forEach((slot, stack) -> player.inventoryMenu.getSlot(slot).set(stack));
+            player.getInventory().setChanged();
+            player.inventoryMenu.broadcastChanges();
+            throw error;
+        }
+    }
+}

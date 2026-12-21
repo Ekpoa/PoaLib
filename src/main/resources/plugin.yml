@@ -15,10 +15,10 @@ commands:
   poalibtestcommand:
       permission: poa.libtestcommand
   reloadpoalib:
-    description: Reloads the PoaWurstSupport UUID list.
+    description: Reloads the PoaWurstSupport and PoaItemEditorSupport UUID lists.
     usage: /reloadpoalib
     permission: poa.reloadpoalib
 permissions:
   poa.reloadpoalib:
-    description: Allows reloading the PoaWurstSupport UUID list.
+    description: Allows reloading the PoaWurstSupport and PoaItemEditorSupport UUID lists.
     default: op
