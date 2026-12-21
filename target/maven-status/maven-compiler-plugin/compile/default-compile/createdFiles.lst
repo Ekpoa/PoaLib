@@ -25,9 +25,11 @@ poa\poalib\blockutil\BlockUtil.class
 poa\poalib\dialog\EasyDialog$Response.class
 poa\poalib\packetutil\poask\packets\SendPacket12111.class
 poa\poalib\packetutil\poask\packets\AttributePacket12111.class
+poa\poalib\PoaItemEditorSupport\building\BlockTools$1.class
 poa\poalib\math\Cardial.class
 poa\poalib\items\CreateItem.class
 poa\poalib\vector\Vectors.class
+poa\poalib\PoaItemEditorSupport\building\BuildingAction$Kind.class
 poa\poalib\PoaItemEditorSupport\ServerArmorStandBackend.class
 poa\poalib\packetutil\poask\packets\Metadata12111.class
 poa\poalib\packetutil\poask\blocks\SetFast12111.class
@@ -37,6 +39,7 @@ poa\poalib\nmsrelated\RefreshChunks.class
 poa\poalib\packetutil\poask\util\Components12111.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject$Footer.class
 poa\poalib\packetutil\poask\util\FetchSkin12111.class
+poa\poalib\PoaItemEditorSupport\building\TinkerRules$Point.class
 poa\poalib\math\Cardial$Cardinal.class
 poa\poalib\PoaItemEditorSupport\LargeMessage$Outgoing.class
 poa\poalib\packetutil\poask\util\EntityFromID12111.class
@@ -71,6 +74,7 @@ poa\poalib\wurstsupport\holders\PlayerInvHolder$2.class
 poa\poalib\math\Euler.class
 poa\poalib\blockutil\Radius.class
 poa\poalib\placeholders\ActualPlaceholder.class
+poa\poalib\PoaItemEditorSupport\building\BlockProperties.class
 poa\poalib\PoaItemEditorSupport\PoaItemEditorSupport.class
 poa\poalib\color\ColorUtil.class
 poa\poalib\displays\Displays.class
@@ -98,10 +102,12 @@ poa\poalib\worldguard\events\PlayerMoveListener.class
 poa\poalib\PoaItemEditorSupport\EditorRequests.class
 poa\poalib\color\ColorUtil$RotatingColours.class
 poa\poalib\packetutil\poask\StartAutoSpinAttack12111.class
+poa\poalib\PoaItemEditorSupport\building\BlockTools.class
 poa\poalib\wurstsupport\PoaGamemodeManager.class
 poa\poalib\dialog\EasyDialog$PlayerDialogClick.class
 poa\poalib\packetutil\poask\util\Messages12111.class
 poa\poalib\messages\Log.class
+poa\poalib\PoaItemEditorSupport\building\TinkerRules.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject$Author.class
 poa\poalib\dialog\EasyDialog$Mode.class
 poa\poalib\wurstsupport\PoaInvManager.class
@@ -112,6 +118,7 @@ poa\poalib\wurstsupport\PoaVillagerConvertManager.class
 poa\poalib\messages\Messages.class
 poa\poalib\packetutil\poask\util\GetPose12111.class
 poa\poalib\PoaItemEditorSupport\ArmorStandState$Joint.class
+poa\poalib\PoaItemEditorSupport\building\BuildingAction.class
 poa\poalib\wurstsupport\holders\EntityInvHolder.class
 poa\poalib\blockutil\CurveLocation.class
 poa\poalib\luckperms\LuckPerm.class
@@ -125,6 +132,7 @@ poa\poalib\wurstsupport\holders\PlayerInvHolder.class
 poa\poalib\packetutil\poask\util\GetBlockId12111.class
 poa\poalib\math\Maths.class
 poa\poalib\packetutil\poask\packets\FakeEntity12111.class
+poa\poalib\PoaItemEditorSupport\building\BlockProperties$Registry.class
 poa\poalib\dialog\EasyDialog$DialogClick.class
 poa\poalib\wurstsupport\PoaReachManager.class
 poa\poalib\PoaItemEditorSupport\EditorWire.class
@@ -138,6 +146,7 @@ poa\poalib\wurstsupport\PoaStatisticManager.class
 poa\poalib\economyshopgui\EconomyShop.class
 poa\poalib\PoaItemEditorSupport\EditorRequests$Prepared.class
 poa\poalib\PoaItemEditorSupport\ServerDisplayBackend$1.class
+poa\poalib\PoaItemEditorSupport\building\TinkerRules$Family.class
 poa\poalib\wurstsupport\PoaThruManager.class
 poa\poalib\commands\TimeInput.class
 poa\poalib\packetutil\poask\packets\TeleportPacket12111.class
@@ -149,5 +158,6 @@ poa\poalib\wurstsupport\PoaDupeManager.class
 poa\poalib\libsdisguise\LibsDisguise.class
 poa\poalib\advancements\AdvancementTree$Node.class
 poa\poalib\dialog\EasyDialog.class
+poa\poalib\PoaItemEditorSupport\building\BlockTools$PreviousBlock.class
 poa\poalib\tabcomplete\EasyTabComplete.class
 poa\poalib\wurstsupport\PoaJumpManager.class

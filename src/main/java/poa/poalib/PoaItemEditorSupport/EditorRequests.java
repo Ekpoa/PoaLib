@@ -33,7 +33,16 @@ final class EditorRequests {
                     var result = new JsonObject();
                     result.addProperty("authorized", true);
                     result.addProperty("armorStand", true);
+                    result.addProperty("building", true);
                     return result;
+                };
+            }
+            case "building_action" -> {
+                var action = poa.poalib.PoaItemEditorSupport.building.BuildingAction.decode(json);
+                yield player -> {
+                    var message = poa.poalib.PoaItemEditorSupport.building.BlockTools.execute(
+                            ((CraftPlayer) player).getHandle(), action);
+                    return () -> new JsonPrimitive(message);
                 };
             }
             case "armor_read" -> {

@@ -17,6 +17,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\NoClipManag
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\advancements\AdvancementToast.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\ArmorStandState.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\holders\EntityInvHolder.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\building\TinkerRules.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\FakePlayer12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\GetBlockId12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\EntityFromID12111.java
@@ -31,6 +32,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\math\Maths.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\SendPayloadPacket12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\WorldGuardMain.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\events\PlayerMoveListener.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\building\BlockTools.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaSummonManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\DisplayGroup.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\messages\Log.java
@@ -59,6 +61,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\dialog\EasyDialog.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\advancements\AdvancementTree.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\yml\PoaYaml.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\reflection\ReflectionUtility.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\building\BuildingAction.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaGiveManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaStatisticManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\EditorWire.java
@@ -75,6 +78,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\Blo
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\DisplayState.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\messages\Messages.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\tabcomplete\EasyTabComplete.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\building\BlockProperties.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\ChannelHandler.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\HeadRotPacket12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\BlocksInRegion.java
