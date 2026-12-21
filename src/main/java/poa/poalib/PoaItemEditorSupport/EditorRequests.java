@@ -26,7 +26,56 @@ final class EditorRequests {
             throw new IllegalArgumentException("Invalid camera angles");
         var view = new DisplayGroup.ViewAngles(yaw, pitch);
         return switch (op) {
-            case "hello" -> player -> () -> new JsonPrimitive(true);
+            case "hello" -> {
+                boolean capabilities = json.has("capabilities") && json.get("capabilities").getAsBoolean();
+                yield player -> () -> {
+                    if (!capabilities) return new JsonPrimitive(true);
+                    var result = new JsonObject();
+                    result.addProperty("authorized", true);
+                    result.addProperty("armorStand", true);
+                    return result;
+                };
+            }
+            case "armor_read" -> {
+                var id = id(json);
+                yield player -> {
+                    var state = new ServerArmorStandBackend(player).read(id);
+                    return () -> ArmorStandWire.state(state);
+                };
+            }
+            case "armor_draft" -> {
+                var position = EditorWire.position(json.get("position"));
+                yield player -> {
+                    var state = new ServerArmorStandBackend(player).draft(position);
+                    return () -> ArmorStandWire.state(state);
+                };
+            }
+            case "armor_patch" -> {
+                var id = id(json);
+                var patch = ArmorStandWire.patch(json.get("patch"));
+                yield player -> armorResult(new ServerArmorStandBackend(player).patch(id, patch));
+            }
+            case "armor_apply" -> {
+                var original = ArmorStandWire.state(json.get("original"));
+                var state = Objects.requireNonNull(ArmorStandWire.state(json.get("state")));
+                yield player -> armorResult(new ServerArmorStandBackend(player).apply(original, state));
+            }
+            case "armor_spawn" -> {
+                var state = Objects.requireNonNull(ArmorStandWire.state(json.get("state")));
+                yield player -> armorResult(new ServerArmorStandBackend(player).spawn(state));
+            }
+            case "armor_delete" -> {
+                var id = id(json);
+                yield player -> armorResult(new ServerArmorStandBackend(player).delete(id));
+            }
+            case "armor_replay" -> {
+                var change = ArmorStandWire.change(json.get("change"));
+                boolean undo = json.get("undo").getAsBoolean();
+                yield player -> {
+                    new ServerArmorStandBackend(player).replay(change, undo);
+                    return () -> JsonNull.INSTANCE;
+                };
+            }
             case "read" -> {
                 UUID id = id(json);
                 yield player -> {
@@ -124,6 +173,10 @@ final class EditorRequests {
 
     private static ServerDisplayBackend backend(Player player, DisplayGroup.ViewAngles view) {
         return new ServerDisplayBackend(player, view);
+    }
+
+    private static Supplier<JsonElement> armorResult(ServerArmorStandBackend.Change change) {
+        return () -> ArmorStandWire.change(change);
     }
 
     private static Supplier<JsonElement> result(DisplayBackend.Change change) {

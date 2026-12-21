@@ -28,6 +28,7 @@ poa\poalib\packetutil\poask\packets\AttributePacket12111.class
 poa\poalib\math\Cardial.class
 poa\poalib\items\CreateItem.class
 poa\poalib\vector\Vectors.class
+poa\poalib\PoaItemEditorSupport\ServerArmorStandBackend.class
 poa\poalib\packetutil\poask\packets\Metadata12111.class
 poa\poalib\packetutil\poask\blocks\SetFast12111.class
 poa\poalib\advancements\AdvancementTree.class
@@ -55,6 +56,7 @@ poa\poalib\packetutil\poask\packets\FakePlayer12111.class
 poa\poalib\packetutil\poask\blocks\Biomes12111$ChunkWork.class
 poa\poalib\packetutil\poask\packets\AnimationPacket12111.class
 poa\poalib\advancements\AdvancementExample$1.class
+poa\poalib\PoaItemEditorSupport\ServerArmorStandBackend$Patch.class
 poa\poalib\packetutil\poask\packets\SetPassengerPacket12111.class
 poa\poalib\wurstsupport\PoaInvAuditLog$Entry.class
 poa\poalib\packetutil\PipelineInjector.class
@@ -109,10 +111,12 @@ poa\poalib\placeholders\CustomPlaceholderEvent.class
 poa\poalib\wurstsupport\PoaVillagerConvertManager.class
 poa\poalib\messages\Messages.class
 poa\poalib\packetutil\poask\util\GetPose12111.class
+poa\poalib\PoaItemEditorSupport\ArmorStandState$Joint.class
 poa\poalib\wurstsupport\holders\EntityInvHolder.class
 poa\poalib\blockutil\CurveLocation.class
 poa\poalib\luckperms\LuckPerm.class
 poa\poalib\wurstsupport\PoaInvAuditLog$ManagedClick.class
+poa\poalib\PoaItemEditorSupport\ServerArmorStandBackend$Change.class
 poa\poalib\webooks\DiscordWebhook.class
 poa\poalib\economy\Economy.class
 poa\poalib\blockutil\BlockUtil$ConnectedBlocks.class
@@ -124,10 +128,12 @@ poa\poalib\packetutil\poask\packets\FakeEntity12111.class
 poa\poalib\dialog\EasyDialog$DialogClick.class
 poa\poalib\wurstsupport\PoaReachManager.class
 poa\poalib\PoaItemEditorSupport\EditorWire.class
+poa\poalib\PoaItemEditorSupport\ArmorStandState.class
 poa\poalib\PoaItemEditorSupport\DisplayGroup$Member.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject.class
 poa\poalib\packetutil\poask\packets\SetEquipmentPacket12111.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject$Thumbnail.class
+poa\poalib\PoaItemEditorSupport\ArmorStandWire.class
 poa\poalib\wurstsupport\PoaStatisticManager.class
 poa\poalib\economyshopgui\EconomyShop.class
 poa\poalib\PoaItemEditorSupport\EditorRequests$Prepared.class
