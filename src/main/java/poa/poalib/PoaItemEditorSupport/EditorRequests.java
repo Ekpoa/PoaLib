@@ -34,6 +34,7 @@ final class EditorRequests {
                     result.addProperty("authorized", true);
                     result.addProperty("armorStand", true);
                     result.addProperty("building", true);
+                    result.addProperty("giveBatch", true);
                     return result;
                 };
             }
@@ -159,6 +160,18 @@ final class EditorRequests {
                 yield player -> {
                     give(player, item, amount);
                     return () -> new JsonPrimitive("Server gave " + amount + " item(s)");
+                };
+            }
+            case "give_batch" -> {
+                JsonArray values = json.getAsJsonArray("items");
+                if (values.size() < 1 || values.size() > 4)
+                    throw new IllegalArgumentException("Invalid armor set size");
+                List<CompoundTag> items = new ArrayList<>();
+                for (var value : values) items.add(EditorWire.compound(value.getAsString()));
+                yield player -> {
+                    var handle = inventoryPlayer(player);
+                    BatchInventory.give(handle, items.stream().map(value -> item(handle, value)).toList());
+                    return () -> new JsonPrimitive("Server gave the complete armor set");
                 };
             }
             case "equip" -> {

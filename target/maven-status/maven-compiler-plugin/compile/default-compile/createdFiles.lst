@@ -144,6 +144,7 @@ poa\poalib\webooks\DiscordWebhook$EmbedObject$Thumbnail.class
 poa\poalib\PoaItemEditorSupport\ArmorStandWire.class
 poa\poalib\wurstsupport\PoaStatisticManager.class
 poa\poalib\economyshopgui\EconomyShop.class
+poa\poalib\PoaItemEditorSupport\BatchInventory.class
 poa\poalib\PoaItemEditorSupport\EditorRequests$Prepared.class
 poa\poalib\PoaItemEditorSupport\ServerDisplayBackend$1.class
 poa\poalib\PoaItemEditorSupport\building\TinkerRules$Family.class
