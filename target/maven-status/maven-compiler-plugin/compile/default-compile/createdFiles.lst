@@ -43,6 +43,8 @@ poa\poalib\PoaItemEditorSupport\building\TinkerRules$Point.class
 poa\poalib\math\Cardial$Cardinal.class
 poa\poalib\PoaItemEditorSupport\LargeMessage$Outgoing.class
 poa\poalib\packetutil\poask\util\EntityFromID12111.class
+poa\poalib\PoaItemEditorSupport\building\StairSculpt$Surface.class
+poa\poalib\PoaItemEditorSupport\building\StairSculpt$1.class
 poa\poalib\PoaItemEditorSupport\DisplayBackend.class
 poa\poalib\advancements\AdvancementExample.class
 poa\poalib\PoaItemEditorSupport\LargeMessage$Frame.class
@@ -83,6 +85,8 @@ poa\poalib\packetutil\poask\packets\ItemCooldown12111.class
 poa\poalib\PoaItemEditorSupport\PoaItemEditorSupport$RateWindow.class
 poa\poalib\PoaItemEditorSupport\LargeMessage$Incoming.class
 poa\poalib\packetutil\poask\packets\FakeTablist12111.class
+poa\poalib\PoaItemEditorSupport\building\StairSculpt$Candidate.class
+poa\poalib\PoaItemEditorSupport\building\StairSculpt.class
 poa\poalib\wurstsupport\PoaAttackManager.class
 poa\poalib\packetutil\ChannelHandler.class
 poa\poalib\packetutil\Particles.class
@@ -125,6 +129,7 @@ poa\poalib\luckperms\LuckPerm.class
 poa\poalib\wurstsupport\PoaInvAuditLog$ManagedClick.class
 poa\poalib\PoaItemEditorSupport\ServerArmorStandBackend$Change.class
 poa\poalib\webooks\DiscordWebhook.class
+poa\poalib\PoaItemEditorSupport\building\StairSculpt$Shape.class
 poa\poalib\economy\Economy.class
 poa\poalib\blockutil\BlockUtil$ConnectedBlocks.class
 poa\poalib\worldguard\RegionAt.class

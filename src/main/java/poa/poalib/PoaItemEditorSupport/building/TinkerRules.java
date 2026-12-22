@@ -23,7 +23,7 @@ final class TinkerRules {
             Map.entry("deepslate_brick", "deepslate_bricks"), Map.entry("deepslate_tile", "deepslate_tiles"),
             Map.entry("tuff_brick", "tuff_bricks"), Map.entry("resin_brick", "resin_bricks"),
             Map.entry("quartz", "quartz_block"), Map.entry("purpur", "purpur_block"),
-            Map.entry("bamboo_mosaic", "bamboo_mosaic"), Map.entry("petrified_oak", "oak_planks"));
+            Map.entry("bamboo_mosaic", "bamboo_mosaic"));
 
     record Point(double x, double y, double z, Direction face) {
         static Point at(BlockHitResult hit) {
@@ -47,7 +47,6 @@ final class TinkerRules {
         }
 
         String side() { return edge().getName(); }
-        boolean upper() { return y >= .5; }
     }
 
     private record Family(Block full, Block stair, Block slab) {}
@@ -75,7 +74,13 @@ final class TinkerRules {
             return toggle(state, point.side());
         }
         if (id.endsWith("_fence_gate"))
-            return point.vertical() ? toggle(state, "in_wall") : direction(state, "facing", point);
+            return point.vertical() ? toggle(state, "in_wall") : cycle(state, "facing");
+        // Single-property interactions documented for Tinker. Spatial
+        // selectors are retained for blocks that have several distinct edits.
+        if (id.equals("barrel") || id.equals("chest") || id.equals("trapped_chest")
+                || id.equals("ender_chest") || id.equals("bell") || id.endsWith("_glazed_terracotta")
+                || id.equals("attached_melon_stem") || id.equals("attached_pumpkin_stem"))
+            return cycle(state, "facing");
         if (id.equals("iron_door") || id.equals("iron_trapdoor")) return toggle(state, "open");
         if (id.equals("piston") || id.equals("sticky_piston"))
             return point.face().getName().equals(get(state, "facing")) ? toggle(state, "extended") : direction(state, "facing", point);
@@ -105,9 +110,9 @@ final class TinkerRules {
                 default -> "small_amethyst_bud";
             });
         }
-        if (id.equals("lectern")) return point.vertical() ? toggle(state, "has_book") : direction(state, "facing", point);
+        if (id.equals("lectern")) return toggle(state, "has_book");
         if (id.equals("cave_vines") || id.equals("cave_vines_plant")) return toggle(state, "berries");
-        if (id.equals("bamboo")) return point.vertical() ? cycle(state, "leaves") : cycle(state, "age");
+        if (id.equals("bamboo")) return cycle(state, "leaves");
         if (id.equals("cauldron") || id.equals("water_cauldron") || id.equals("lava_cauldron")
                 || id.equals("powder_snow_cauldron")) {
             if (id.equals("cauldron")) return set(variant(state, "water_cauldron"), "level", "1");
@@ -118,7 +123,7 @@ final class TinkerRules {
         }
         if (id.equals("composter")) return cycle(state, "level");
         if (id.equals("bee_nest") || id.equals("beehive"))
-            return point.vertical() ? cycle(state, "honey_level") : direction(state, "facing", point);
+            return cycle(state, "honey_level");
         if (id.equals("cake") || id.endsWith("_candle_cake")) return cycle(state, "bites");
         if (id.endsWith("lantern")) return toggle(state, "hanging");
         if (id.equals("rail") || id.endsWith("_rail")) {
@@ -126,7 +131,7 @@ final class TinkerRules {
             return cycle(state, "shape");
         }
         if (id.equals("snow")) return cycle(state, "layers");
-        if (id.equals("turtle_egg")) return point.vertical() ? cycle(state, "eggs") : cycle(state, "hatch");
+        if (id.equals("turtle_egg")) return cycle(state, "eggs");
         if (id.equals("suspicious_sand") || id.equals("suspicious_gravel"))
             return variant(state, id.equals("suspicious_sand") ? "suspicious_gravel" : "suspicious_sand");
         if (id.equals("grass_block") || id.equals("dirt_path"))
@@ -146,9 +151,10 @@ final class TinkerRules {
         }
         Family family = family(state);
         if (family != null) {
-            BlockState converted = sculpt(state, family, point);
-            if (converted != state) return converted;
+            // An unsupported sculpt must not fall through to cycling the facing property.
+            return sculpt(state, family, point);
         }
+        if (id.endsWith("_stairs")) return state;
         if (has(state, "rotation")) return cycle(state, "rotation");
         if (has(state, "facing")) {
             if (point.vertical() || point.face().getName().equals(get(state, "facing"))) {
@@ -231,42 +237,12 @@ final class TinkerRules {
             full = block(base);
             if (full != null) break;
         }
-        if (full == null || (state.getBlock() != full && state.getBlock() != stair && state.getBlock() != slab)) return null;
+        if (state.getBlock() != full && state.getBlock() != stair && state.getBlock() != slab) return null;
         return new Family(full, stair, slab);
     }
 
-    private static BlockState as(BlockState state, Block block) {
-        return block == null ? state : variant(state, BlockProperties.id(block.defaultBlockState()));
-    }
-
-    /** Carve an occupied region, or fill the empty half when clicking its exposed interior surface. */
+    /** Sculpt matching full blocks, stairs and slabs with the same hit geometry. */
     private static BlockState sculpt(BlockState state, Family family, Point point) {
-        if (state.getBlock() == family.full()) {
-            String half = point.face() == Direction.DOWN || (point.face() != Direction.UP && !point.upper()) ? "top" : "bottom";
-            if (family.slab() != null && ((point.vertical() && point.center()) || (!point.vertical() && point.sideCenter())))
-                return set(as(state, family.slab()), "type", half);
-            if (family.stair() != null)
-                return set(set(set(as(state, family.stair()), "half", half), "facing", point.edge().getOpposite().getName()), "shape", "straight");
-            return family.slab() == null ? state : set(as(state, family.slab()), "type", half);
-        }
-        if (state.getBlock() == family.slab()) {
-            String type = get(state, "type");
-            if (type.equals("double")) return set(state, "type", point.face() == Direction.DOWN ? "top" : "bottom");
-            if (point.vertical() && ((type.equals("bottom") && point.face() == Direction.UP)
-                    || (type.equals("top") && point.face() == Direction.DOWN))) return as(state, family.full());
-            if (family.stair() != null)
-                return set(set(set(as(state, family.stair()), "half", type), "facing", point.edge().getOpposite().getName()), "shape", "straight");
-            return set(state, "type", type.equals("bottom") ? "top" : "bottom");
-        }
-        if (state.getBlock() == family.stair()) {
-            String half = get(state, "half");
-            if (point.vertical() && point.center()) return family.slab() == null ? as(state, family.full()) : set(as(state, family.slab()), "type", half);
-            if (!point.vertical() && point.face().getName().equals(get(state, "facing"))) return as(state, family.full());
-            if (point.vertical()) return cycle(state, "shape");
-            BlockState rotated = set(state, "facing", point.edge().getOpposite().getName());
-            if (rotated != state) return rotated;
-            return set(state, "half", half.equals("bottom") ? "top" : "bottom");
-        }
-        return state;
+        return StairSculpt.edit(state, family.full(), family.stair(), family.slab(), point);
     }
 }

@@ -1,13 +1,6 @@
 PoaWurstSupport:
   - 4784b7c8-5854-40fa-8a80-3635a3f71430
   - fa38ce59-eda9-4989-95f9-b6d7ec4dd944
-  - b25c0147-8556-44c1-b375-690e77feab98
-  - e626ecb1-b7ce-412f-8acc-1963d084ce86
-  - 28578a89-e9de-4ad8-8110-ddc6977bbbef
 
 # UUIDs allowed to use the multiplayer item/display editor in Creative mode.
-PoaItemEditorSupport:
-  - 4784b7c8-5854-40fa-8a80-3635a3f71430
-  - b25c0147-8556-44c1-b375-690e77feab98
-  - e626ecb1-b7ce-412f-8acc-1963d084ce86
-  - 28578a89-e9de-4ad8-8110-ddc6977bbbef
+PoaItemEditorSupport: []
