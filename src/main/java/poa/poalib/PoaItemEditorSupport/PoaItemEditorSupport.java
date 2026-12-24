@@ -48,6 +48,7 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         return thread;
     });
     private BukkitTask ticker;
+    private FaweWorldEditor worldEditor;
     private volatile boolean closed;
 
     private static final class Session {
@@ -58,6 +59,7 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         LargeMessage.Incoming incoming;
         LargeMessage.Outgoing outgoing;
         boolean processing;
+        volatile boolean retired;
 
         Session(Player player, LargeMessage.Frame first) {
             this.player = player;
@@ -77,6 +79,8 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
     }
 
     public void enable() {
+        var fawe = Bukkit.getPluginManager().getPlugin("FastAsyncWorldEdit");
+        if (fawe != null && fawe.isEnabled()) worldEditor = new FaweWorldEditor(fawe, plugin.getDataFolder().toPath());
         var messenger = plugin.getServer().getMessenger();
         messenger.registerIncomingPluginChannel(plugin, LargeMessage.REQUEST, this);
         messenger.registerOutgoingPluginChannel(plugin, LargeMessage.RESPONSE);
@@ -101,8 +105,9 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
     }
 
     private void retainWorker(Session session) {
-        if (session != null && session.processing && session.outgoing == null)
-            retiredWorkers.add(session);
+        if (session == null) return;
+        session.retired = true;
+        if (session.processing && session.outgoing == null) retiredWorkers.add(session);
     }
 
     @Override
@@ -170,7 +175,7 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         try {
             workers.execute(() -> {
                 try {
-                    var request = EditorRequests.prepare(EditorWire.parse(session.incoming.data));
+                    var request = EditorRequests.prepare(EditorWire.parse(session.incoming.data), worldEditor);
                     schedule(() -> execute(session, request));
                 } catch (RuntimeException error) {
                     schedule(() -> failure(session, error));
@@ -193,14 +198,26 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
             return;
         }
         try {
-            // Capture authoritative data / perform the operation exclusively on this thread.
+            // Capture Bukkit state on this thread. FAWE operations run in the result worker.
             Supplier<com.google.gson.JsonElement> result = request.execute(session.player);
             workers.execute(() -> {
+                if (session.retired) {
+                    schedule(() -> forgetFinished(session));
+                    return;
+                }
+                com.google.gson.JsonElement value;
                 try {
-                    byte[] response = EditorWire.bytes(EditorWire.success(result.get()));
+                    value = result.get();
+                } catch (RuntimeException error) {
+                    schedule(() -> failure(session, error));
+                    return;
+                }
+                try {
+                    byte[] response = EditorWire.bytes(EditorWire.success(value));
                     schedule(() -> reply(session, response));
                 } catch (RuntimeException error) {
-                    schedule(() -> failure(session, new IllegalStateException("Operation executed, but response could not be encoded; refresh before retrying", error)));
+                    schedule(() -> failure(session, new IllegalStateException(
+                            "Operation executed, but response could not be encoded; refresh before retrying", error)));
                 }
             });
         } catch (RuntimeException error) {
@@ -287,10 +304,15 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         UUID id = event.getPlayer().getUniqueId();
         retire(id);
         rates.remove(id);
+        if (worldEditor != null) worldEditor.forget(id);
     }
 
     @EventHandler
-    public void world(PlayerChangedWorldEvent event) { retire(event.getPlayer().getUniqueId()); }
+    public void world(PlayerChangedWorldEvent event) {
+        UUID id = event.getPlayer().getUniqueId();
+        retire(id);
+        if (worldEditor != null) worldEditor.forget(id);
+    }
 
     public void disable() {
         closed = true;
@@ -298,6 +320,7 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         sessions.clear();
         retiredWorkers.clear();
         rates.clear();
+        if (worldEditor != null) worldEditor.clear();
         workers.shutdownNow();
         plugin.getServer().getMessenger().unregisterIncomingPluginChannel(plugin, LargeMessage.REQUEST);
         plugin.getServer().getMessenger().unregisterOutgoingPluginChannel(plugin, LargeMessage.RESPONSE);

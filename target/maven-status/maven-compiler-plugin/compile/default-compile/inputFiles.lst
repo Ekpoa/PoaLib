@@ -1,5 +1,6 @@
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\advancements\AdvancementExample.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\nmsrelated\EntityNMS.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\FaweWorldEditor.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\blockutil\Radius.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\economyshopgui\EconomyShop.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\color\ColorUtil.java
@@ -12,12 +13,14 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\PosRotPacket12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\Components12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\GetPose12111.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\ToolMask.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\holders\ItemFrameInvHolder.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\NoClipManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\advancements\AdvancementToast.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\ArmorStandState.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\holders\EntityInvHolder.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\building\TinkerRules.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\WorldEditHistory.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\FakePlayer12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\GetBlockId12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\EntityFromID12111.java
@@ -45,6 +48,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\worldguard\WorldGuard.ja
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\util\EntityTypeFromString12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaInvManager.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\FakeTablist12111.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\WorldEditMasks.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\wurstsupport\PoaInvAuditLog.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\blockutil\CurveLocation.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\persistentfakeblock\PersistentFakeBlockEvents.java
@@ -54,6 +58,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\blocks\
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\entity\SpawnEntity.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\LargeMessage.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\StartAutoSpinAttack12111.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\WorldBrushes.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\math\Cardial.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\blocks\Biomes12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\items\Attributes.java
@@ -75,6 +80,7 @@ C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\Particles.jav
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\packetutil\poask\packets\ItemCooldown12111.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\ServerDisplayBackend.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\commands\TimeInput.java
+C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\AxiomDistort.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\BlockStateFormat.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\PoaItemEditorSupport\DisplayState.java
 C:\Users\alex\Documents\PoaLib\src\main\java\poa\poalib\messages\Messages.java

@@ -3,6 +3,7 @@ version: 5.2
 main: poa.poalib.PoaLib
 api-version: 1.19
 softdepend:
+  - FastAsyncWorldEdit
   - WorldGuard
   - LuckPerms
   - Vault

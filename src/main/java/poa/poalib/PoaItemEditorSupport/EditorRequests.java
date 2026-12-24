@@ -18,8 +18,12 @@ final class EditorRequests {
         Supplier<JsonElement> execute(Player player);
     }
 
-    static Prepared prepare(JsonObject json) {
+    static Prepared prepare(JsonObject json, FaweWorldEditor worldEditor) {
         String op = json.get("op").getAsString();
+        if (op.equals("world_edit")) {
+            if (worldEditor == null) throw new IllegalStateException("FastAsyncWorldEdit is required");
+            return worldEditor.prepare(json);
+        }
         float yaw = json.has("yaw") ? json.get("yaw").getAsFloat() : 0;
         float pitch = json.has("pitch") ? json.get("pitch").getAsFloat() : 0;
         if (!Float.isFinite(yaw) || !Float.isFinite(pitch))
@@ -35,6 +39,8 @@ final class EditorRequests {
                     result.addProperty("armorStand", true);
                     result.addProperty("building", true);
                     result.addProperty("giveBatch", true);
+                    result.addProperty("worldEditLocalHistory", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditModelPreviews", worldEditor != null && worldEditor.available());
                     return result;
                 };
             }

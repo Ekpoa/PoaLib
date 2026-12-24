@@ -1,0 +1,196 @@
+package poa.poalib.PoaItemEditorSupport;
+
+import com.sk89q.worldedit.WorldEdit;
+import com.sk89q.worldedit.bukkit.BukkitPlayer;
+import com.sk89q.worldedit.extension.input.ParserContext;
+import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldedit.util.concurrency.LazyReference;
+import com.sk89q.worldedit.world.World;
+import com.sk89q.worldedit.world.block.BaseBlock;
+import org.enginehub.linbus.stream.LinBinaryIO;
+import org.enginehub.linbus.tree.LinRootEntry;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.GeneralSecurityException;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+
+/** Axiom-style forward/backward history files. Only the server can mint a replay record. */
+final class WorldEditHistory {
+    record Delta(BlockVector3 position, BaseBlock before, BaseBlock after) {}
+
+    private static final int MAX_POINTS = 262_144;
+    private static final int MAX_BINARY = 12 * 1024 * 1024;
+    private static final int MAX_TAG = 4 * 1024 * 1024;
+    private static final int IV_BYTES = 12;
+    private final SecureRandom random = new SecureRandom();
+    private final Path keyPath;
+    private SecretKeySpec key;
+
+    WorldEditHistory(Path folder) {
+        keyPath = folder.resolve("world-editor-history.key");
+    }
+
+    private synchronized SecretKeySpec key() throws IOException {
+        if (key != null) return key;
+        Files.createDirectories(keyPath.getParent());
+        if (!Files.exists(keyPath)) {
+            byte[] value = new byte[32];
+            random.nextBytes(value);
+            try {
+                Files.write(keyPath, value, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+            } catch (FileAlreadyExistsException ignored) {
+                // Another editor initialized the key first.
+            } finally {
+                Arrays.fill(value, (byte) 0);
+            }
+        }
+        byte[] value = Files.readAllBytes(keyPath);
+        if (value.length != 32) throw new IOException("Invalid PoaLib history key");
+        key = new SecretKeySpec(value, "AES");
+        Arrays.fill(value, (byte) 0);
+        return key;
+    }
+
+    private Cipher cipher(int mode, byte[] iv, UUID player, UUID world) throws IOException, GeneralSecurityException {
+        var cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(mode, key(), new GCMParameterSpec(128, iv));
+        cipher.updateAAD(ByteBuffer.allocate(32)
+                .putLong(player.getMostSignificantBits()).putLong(player.getLeastSignificantBits())
+                .putLong(world.getMostSignificantBits()).putLong(world.getLeastSignificantBits()).array());
+        return cipher;
+    }
+
+    String seal(UUID player, UUID world, List<Delta> deltas) throws IOException {
+        if (deltas.isEmpty()) return null;
+        if (deltas.size() > MAX_POINTS) throw new IOException("Edit exceeds the history volume limit");
+        var palette = new LinkedHashMap<BaseBlock, Integer>();
+        for (var delta : deltas) {
+            palette.computeIfAbsent(delta.before(), ignored -> palette.size());
+            palette.computeIfAbsent(delta.after(), ignored -> palette.size());
+        }
+        var data = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(new GZIPOutputStream(data))) {
+            out.writeInt(1);
+            out.writeInt(palette.size());
+            for (var block : palette.keySet()) {
+                out.writeUTF(block.toImmutableState().getAsString());
+                var tag = block.getNbt();
+                if (tag == null) {
+                    out.writeInt(0);
+                } else {
+                    var bytes = new ByteArrayOutputStream();
+                    LinBinaryIO.write(new DataOutputStream(bytes), new LinRootEntry("", tag));
+                    if (bytes.size() > MAX_TAG) throw new IOException("A block entity exceeds the history size limit");
+                    out.writeInt(bytes.size());
+                    bytes.writeTo(out);
+                }
+                if (data.size() > MAX_BINARY) throw new IOException("Edit exceeds the history size limit");
+            }
+            out.writeInt(deltas.size());
+            for (var delta : deltas) {
+                var pos = delta.position();
+                out.writeInt(pos.x());
+                out.writeInt(pos.y());
+                out.writeInt(pos.z());
+                out.writeInt(palette.get(delta.before()));
+                out.writeInt(palette.get(delta.after()));
+            }
+        }
+        if (data.size() > MAX_BINARY) throw new IOException("Edit exceeds the history size limit");
+        byte[] iv = new byte[IV_BYTES];
+        random.nextBytes(iv);
+        try {
+            byte[] sealed = cipher(Cipher.ENCRYPT_MODE, iv, player, world).doFinal(data.toByteArray());
+            return Base64.getEncoder().encodeToString(ByteBuffer.allocate(iv.length + sealed.length).put(iv).put(sealed).array());
+        } catch (GeneralSecurityException error) {
+            throw new IOException("Could not protect editor history", error);
+        }
+    }
+
+    List<Delta> open(BukkitPlayer actor, World world, UUID worldId, String token) throws IOException {
+        int maximum = MAX_BINARY + IV_BYTES + 16;
+        if (token.isEmpty() || token.length() > 4 * ((maximum + 2) / 3))
+            throw new IOException("Invalid history record size");
+        var source = ByteBuffer.wrap(Base64.getDecoder().decode(token));
+        if (source.remaining() <= IV_BYTES + 16 || source.remaining() > maximum)
+            throw new IOException("Invalid history record size");
+        byte[] iv = new byte[IV_BYTES];
+        source.get(iv);
+        byte[] ciphertext = new byte[source.remaining()];
+        source.get(ciphertext);
+        byte[] decoded;
+        try {
+            decoded = cipher(Cipher.DECRYPT_MODE, iv, actor.getUniqueId(), worldId).doFinal(ciphertext);
+        } catch (GeneralSecurityException error) {
+            throw new IOException("History belongs to another player, world, or server", error);
+        }
+        var manager = WorldEdit.getInstance();
+        var context = new ParserContext();
+        context.setActor(actor);
+        context.setWorld(world);
+        context.setRestricted(false);
+        try (var in = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(decoded)))) {
+            if (in.readInt() != 1) throw new IOException("Unsupported history version");
+            int paletteSize = in.readInt();
+            if (paletteSize < 1 || paletteSize > MAX_POINTS * 2) throw new IOException("Invalid history palette");
+            var palette = new ArrayList<BaseBlock>(paletteSize);
+            for (int index = 0; index < paletteSize; index++) {
+                var block = manager.getBlockFactory().parseFromInput(in.readUTF(), context);
+                int size = in.readInt();
+                if (size < 0 || size > MAX_TAG) throw new IOException("Invalid history block entity");
+                if (size > 0) {
+                    var bytes = in.readNBytes(size);
+                    if (bytes.length != size) throw new IOException("Truncated history block entity");
+                    var tag = LinRootEntry.readFrom(LinBinaryIO.read(new DataInputStream(new ByteArrayInputStream(bytes)))).value();
+                    block = block.toBaseBlock(LazyReference.computed(tag));
+                }
+                palette.add(block);
+            }
+            int total = in.readInt();
+            if (total < 1 || total > MAX_POINTS) throw new IOException("Invalid history volume");
+            var result = new ArrayList<Delta>(total);
+            for (int index = 0; index < total; index++) {
+                var pos = BlockVector3.at(in.readInt(), in.readInt(), in.readInt());
+                result.add(new Delta(pos, palette.get(in.readInt()), palette.get(in.readInt())));
+            }
+            return result;
+        }
+    }
+
+    static boolean matches(BaseBlock left, BaseBlock right) {
+        if (!left.toImmutableState().equals(right.toImmutableState())) return false;
+        var a = left.getNbt();
+        var b = right.getNbt();
+        if (Objects.equals(a, b)) return true;
+        if (a == null || b == null) return false;
+        var values = new HashMap<>(a.value());
+        var other = new HashMap<>(b.value());
+        for (String axis : List.of("x", "y", "z")) {
+            values.remove(axis);
+            other.remove(axis);
+        }
+        return values.equals(other);
+    }
+}
