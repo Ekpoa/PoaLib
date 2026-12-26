@@ -41,6 +41,8 @@ final class EditorRequests {
                     result.addProperty("giveBatch", true);
                     result.addProperty("worldEditLocalHistory", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditModelPreviews", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditBoxRotation", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditMultiPlace", worldEditor != null && worldEditor.available());
                     return result;
                 };
             }

@@ -12,6 +12,7 @@ poa\poalib\dialog\EasyDialog$Response.class
 poa\poalib\packetutil\poask\packets\AttributePacket12111.class
 poa\poalib\PoaItemEditorSupport\building\BlockTools$1.class
 poa\poalib\PoaItemEditorSupport\FaweWorldEditor$Operation.class
+poa\poalib\PoaItemEditorSupport\BoxOrientation.class
 poa\poalib\math\Cardial.class
 poa\poalib\vector\Vectors.class
 poa\poalib\PoaItemEditorSupport\FaweWorldEditor$EditPlan.class
@@ -48,6 +49,7 @@ poa\poalib\wurstsupport\PoaAttackManager.class
 poa\poalib\wurstsupport\PoaConsoleManager.class
 poa\poalib\PoaItemEditorSupport\FaweWorldEditor$1.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject$Field.class
+poa\poalib\PoaItemEditorSupport\FaweWorldEditor$RetainedClipboard.class
 poa\poalib\PoaLib.class
 poa\poalib\wurstsupport\PoaInvAuditLog.class
 poa\poalib\PoaItemEditorSupport\WorldEditMasks$Blocks.class
@@ -167,6 +169,7 @@ poa\poalib\PoaItemEditorSupport\DisplayGroup.class
 poa\poalib\PoaItemEditorSupport\DisplayState.class
 poa\poalib\worldguard\events\PlayerMoveListener.class
 poa\poalib\PoaItemEditorSupport\WorldBrushes$Noise.class
+poa\poalib\PoaItemEditorSupport\BoxOrientation$1.class
 poa\poalib\PoaItemEditorSupport\building\BlockTools.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject$Author.class
 poa\poalib\dialog\EasyDialog$Mode.class

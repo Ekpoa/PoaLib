@@ -19,12 +19,14 @@ import com.sk89q.worldedit.math.transform.AffineTransform;
 import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.block.BaseBlock;
+import com.sk89q.worldedit.world.block.BlockState;
 import com.sk89q.worldedit.world.block.BlockTypes;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import org.bukkit.Chunk;
+import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
@@ -44,12 +46,15 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.zip.DeflaterOutputStream;
 
 /** Captures Bukkit state on the server thread, then performs bounded FAWE work on the editor worker. */
 final class FaweWorldEditor {
-    private static final int MAX_VOLUME = 131_072;
+    private static final int MAX_SELECTION_VOLUME = 131_072;
+    private static final int MAX_DETAILED_PREVIEW_VOLUME = 131_072;
+    private static final int GHOST_SECTION_SIZE = 32;
     private static final int MAX_PAINT_BATCH = 32_768;
     private static final int MAX_STROKE_SNAPSHOT = 262_144;
     private static final int MAX_SCHEMATIC_BYTES = 8 * 1024 * 1024;
@@ -70,12 +75,15 @@ final class FaweWorldEditor {
         return fawe.isEnabled();
     }
 
+    private record RetainedClipboard(Clipboard clipboard, boolean imported) {}
+
     private static final class State {
         final AtomicBoolean busy = new AtomicBoolean();
         volatile boolean active = true;
         Clipboard clipboard;
         UUID clipboardId;
         boolean imported;
+        final Map<UUID, RetainedClipboard> retained = new HashMap<>();
         UUID strokeId;
         final Map<BlockVector3, BaseBlock> originalStroke = new HashMap<>();
         BlockVector3 source;
@@ -89,7 +97,14 @@ final class FaweWorldEditor {
             if (busy.compareAndSet(false, true)) {
                 if (clipboard != null) clipboard.close();
                 clipboard = null;
+                for (var entry : retained.values()) entry.clipboard().close();
+                retained.clear();
             }
+        }
+
+        void release(UUID id) {
+            var entry = retained.remove(id);
+            if (entry != null) entry.clipboard().close();
         }
 
         void replace(Clipboard replacement, UUID id, BlockVector3 source, boolean imported) {
@@ -122,13 +137,12 @@ final class FaweWorldEditor {
             return max.subtract(min).add(1, 1, 1);
         }
 
-        int volume() {
+        void requireSelectionLimit() {
             BlockVector3 size = dimensions();
-            long volume = (long) size.x() * size.y() * size.z();
-            if (size.x() < 1 || size.y() < 1 || size.z() < 1
-                    || size.x() > MAX_VOLUME || size.y() > MAX_VOLUME || size.z() > MAX_VOLUME || volume > MAX_VOLUME)
-                throw new IllegalArgumentException("Selection exceeds " + MAX_VOLUME + " blocks");
-            return (int) volume;
+            if (size.x() < 1 || size.y() < 1 || size.z() < 1 || size.x() > MAX_SELECTION_VOLUME
+                    || size.y() > MAX_SELECTION_VOLUME || size.z() > MAX_SELECTION_VOLUME
+                    || (long) size.x() * size.y() * size.z() > MAX_SELECTION_VOLUME)
+                throw new IllegalArgumentException("Selection exceeds " + MAX_SELECTION_VOLUME + " blocks");
         }
     }
 
@@ -150,7 +164,6 @@ final class FaweWorldEditor {
         void require(Bounds box) {
             require(box.min());
             require(box.max());
-            box.volume();
             for (int x = box.min().x() >> 4; x <= box.max().x() >> 4; x++) {
                 for (int z = box.min().z() >> 4; z <= box.max().z() >> 4; z++) {
                     if (!sentChunks.contains(Chunk.getChunkKey(x, z)))
@@ -165,23 +178,40 @@ final class FaweWorldEditor {
         return switch (action) {
             case "copy", "move_preview" -> {
                 Bounds selection = Bounds.between(position(json.get("first")), position(json.get("second")));
-                selection.volume();
                 boolean move = action.equals("move_preview");
+                boolean retain = !move && json.has("retain") && json.get("retain").getAsBoolean();
                 yield player -> {
                     require(player, COPY);
                     if (move) require(player, "worldedit.clipboard.cut");
                     return work(player, (state, actor, world, area) -> {
                         area.require(selection);
-                        return capture(state, actor, world, selection, move);
+                        return capture(state, actor, world, selection, move, retain);
                     });
                 };
             }
+            case "ghost_section" -> {
+                UUID id = clipboardId(json);
+                BlockVector3 offset = position(json.get("offset"));
+                int turns = json.get("turns").getAsBigDecimal().intValueExact();
+                if (turns < 0 || turns > 3) throw new IllegalArgumentException("Invalid schematic rotation");
+                boolean flip = json.get("flip").getAsBoolean();
+                yield player -> work(player, (state, actor, world, area) ->
+                        ghostSection(clipboard(state, id), id, offset, turns, flip));
+            }
             case "load_local" -> {
                 byte[] data = schematicBytes(json.get("data").getAsString());
+                boolean retain = json.has("retain") && json.get("retain").getAsBoolean();
                 yield player -> {
                     require(player, "worldedit.schematic.load");
-                    return work(player, (state, actor, world, area) -> load(state, data));
+                    return work(player, (state, actor, world, area) -> load(state, data, retain));
                 };
+            }
+            case "discard_preview" -> {
+                UUID id = clipboardId(json);
+                yield player -> work(player, (state, actor, world, area) -> {
+                    state.release(id);
+                    return new JsonPrimitive(true);
+                });
             }
             case "save_local" -> {
                 UUID clipboardId = clipboardId(json);
@@ -194,10 +224,15 @@ final class FaweWorldEditor {
                 BlockVector3 target = position(json.get("target"));
                 boolean move = action.equals("move");
                 boolean includeAir = json.get("air").getAsBoolean();
+                boolean consume = json.has("consume") && json.get("consume").getAsBoolean();
                 boolean flip = json.has("flip") && json.get("flip").getAsBoolean();
                 var masks = WorldEditMasks.read(json);
                 int turns = json.has("turns") ? json.get("turns").getAsBigDecimal().intValueExact() : 0;
                 if (turns < 0 || turns > 3) throw new IllegalArgumentException("Invalid schematic rotation");
+                BlockVector3 axes = json.has("orientation") ? position(json.get("orientation")) : null;
+                BoxOrientation orientation = axes == null ? null : new BoxOrientation(axes.x(), axes.y(), axes.z());
+                if (orientation != null && (axes.y() == 2 || turns != 0 || flip))
+                    throw new IllegalArgumentException("Invalid tilted clipboard orientation");
                 UUID clipboardId = clipboardId(json);
                 yield player -> {
                     require(player, PASTE);
@@ -205,12 +240,12 @@ final class FaweWorldEditor {
                     boolean pasteImportedNbt = player.hasPermission("worldedit.setnbt");
                     return work(player, (state, actor, world, area) ->
                             place(state, actor, world, area, clipboardId, target, move, includeAir, pasteImportedNbt,
-                                    turns, flip, masks));
+                                    turns, flip, orientation, masks, consume));
                 };
             }
             case "fill_box", "replace_box", "analyze_box" -> {
                 var selection = Bounds.between(position(json.get("first")), position(json.get("second")));
-                selection.volume();
+                selection.requireSelectionLimit();
                 var masks = WorldEditMasks.read(json);
                 boolean analyze = action.equals("analyze_box");
                 boolean replace = action.equals("replace_box");
@@ -240,7 +275,7 @@ final class FaweWorldEditor {
             case "delete_box" -> {
                 var masks = WorldEditMasks.read(json);
                 Bounds box = Bounds.between(position(json.get("first")), position(json.get("second")));
-                box.volume();
+                box.requireSelectionLimit();
                 yield player -> {
                     require(player, "worldedit.region.set");
                     return work(player, (state, actor, world, area) -> {
@@ -347,8 +382,9 @@ final class FaweWorldEditor {
         return UUID.fromString(json.get("clipboard").getAsString());
     }
 
-    private static JsonElement capture(State state, BukkitPlayer actor, World world, Bounds box, boolean move)
+    private static JsonElement capture(State state, BukkitPlayer actor, World world, Bounds box, boolean move, boolean retain)
             throws WorldEditException, IOException {
+        clipboardVolume(box.dimensions());
         var selection = new CuboidRegion(world, box.min(), box.max());
         var clipboard = new BlockArrayClipboard(selection);
         clipboard.setOrigin(box.min());
@@ -358,7 +394,8 @@ final class FaweWorldEditor {
             }
             UUID id = UUID.randomUUID();
             JsonObject preview = preview(clipboard, id);
-            state.replace(clipboard, id, move ? box.min() : null, false);
+            if (retain) state.retained.put(id, new RetainedClipboard(clipboard, false));
+            else state.replace(clipboard, id, move ? box.min() : null, false);
             return preview;
         } catch (RuntimeException | IOException error) {
             clipboard.close();
@@ -367,6 +404,8 @@ final class FaweWorldEditor {
     }
 
     private static Clipboard clipboard(State state, UUID id) {
+        var retained = state.retained.get(id);
+        if (retained != null) return retained.clipboard();
         if (state.clipboard == null || !id.equals(state.clipboardId))
             throw new IllegalArgumentException("Clipboard changed. Copy the selection or load the file again.");
         return state.clipboard;
@@ -374,19 +413,18 @@ final class FaweWorldEditor {
 
     private static JsonObject preview(Clipboard clipboard, UUID id) throws IOException {
         BlockVector3 size = clipboard.getDimensions();
-        BlockVector3 min = clipboard.getMinimumPoint();
-        int volume = new Bounds(min, clipboard.getMaximumPoint()).volume();
-        var occupied = new BitSet(volume);
-        var palette = new LinkedHashMap<String, Integer>();
-        var models = ByteBuffer.allocate(volume * Integer.BYTES);
-        for (BlockVector3 point : clipboard.getRegion()) {
-            var block = clipboard.getBlock(point);
-            if (block.getBlockType().getMaterial().isAir()) continue;
-            BlockVector3 offset = point.subtract(min);
-            int index = offset.x() + size.x() * (offset.z() + size.z() * offset.y());
-            occupied.set(index);
-            models.putInt(index * Integer.BYTES, palette.computeIfAbsent(block.getAsString(), ignored -> palette.size() + 1));
+        var result = previewHeader(id, size);
+        if (clipboardVolume(size) > MAX_DETAILED_PREVIEW_VOLUME) {
+            result.addProperty("outlineOnly", true);
+            result.addProperty("ghostSectionSize", GHOST_SECTION_SIZE);
+            return result;
         }
+        BlockVector3 min = clipboard.getMinimumPoint();
+        writeGhostBlocks(result, size, offset -> clipboard.getBlock(min.add(offset)));
+        return result;
+    }
+
+    private static JsonObject previewHeader(UUID id, BlockVector3 size) {
         var result = new JsonObject();
         result.addProperty("clipboard", id.toString());
         var dimensions = new JsonArray();
@@ -394,6 +432,55 @@ final class FaweWorldEditor {
         dimensions.add(size.y());
         dimensions.add(size.z());
         result.add("size", dimensions);
+        return result;
+    }
+
+    private static JsonObject ghostSection(Clipboard clipboard, UUID id, BlockVector3 offset, int turns,
+                                           boolean flip) throws IOException {
+        BlockVector3 span = clipboard.getDimensions().subtract(1, 1, 1);
+        BlockVector3 oriented = turns % 2 == 0 ? span : BlockVector3.at(span.z(), span.y(), span.x());
+        if (offset.x() < 0 || offset.y() < 0 || offset.z() < 0
+                || offset.x() > oriented.x() || offset.y() > oriented.y() || offset.z() > oriented.z())
+            throw new IllegalArgumentException("Ghost section is outside the clipboard");
+        BlockVector3 size = BlockVector3.at(Math.min(GHOST_SECTION_SIZE, oriented.x() - offset.x() + 1),
+                Math.min(GHOST_SECTION_SIZE, oriented.y() - offset.y() + 1),
+                Math.min(GHOST_SECTION_SIZE, oriented.z() - offset.z() + 1));
+        BlockVector3 min = clipboard.getMinimumPoint();
+        var rotation = new AffineTransform().rotateY(-90.0 * turns);
+        var mirror = new AffineTransform().scale(-1, 1, 1);
+        var result = previewHeader(id, size);
+        writeGhostBlocks(result, size, point -> {
+            BlockVector3 destination = offset.add(point);
+            // Undo the placement mirror and rotation to read the original clipboard position.
+            int x = flip ? oriented.x() - destination.x() : destination.x();
+            int y = destination.y(), z = destination.z();
+            BlockVector3 source = switch (turns) {
+                case 1 -> BlockVector3.at(z, y, span.z() - x);
+                case 2 -> BlockVector3.at(span.x() - x, y, span.z() - z);
+                case 3 -> BlockVector3.at(span.x() - z, y, x);
+                default -> BlockVector3.at(x, y, z);
+            };
+            BlockState block = clipboard.getBlock(min.add(source));
+            if (block.getBlockType().getMaterial().isAir()) return block;
+            if (turns != 0) block = BlockTransformExtent.transform(block, rotation);
+            return flip ? BlockTransformExtent.transform(block, mirror) : block;
+        });
+        return result;
+    }
+
+    private static void writeGhostBlocks(JsonObject result, BlockVector3 size, Function<BlockVector3, BlockState> blockAt)
+            throws IOException {
+        int volume = clipboardVolume(size);
+        var occupied = new BitSet(volume);
+        var palette = new LinkedHashMap<String, Integer>();
+        var models = ByteBuffer.allocate(volume * Integer.BYTES);
+        for (int index = 0; index < volume; index++) {
+            var offset = BlockVector3.at(index % size.x(), index / (size.x() * size.z()), index / size.x() % size.z());
+            var block = blockAt.apply(offset);
+            if (block.getBlockType().getMaterial().isAir()) continue;
+            occupied.set(index);
+            models.putInt(index * Integer.BYTES, palette.computeIfAbsent(block.getAsString(), ignored -> palette.size() + 1));
+        }
         result.addProperty("blocks", Base64.getEncoder().encodeToString(occupied.toByteArray()));
         var states = new JsonArray();
         palette.keySet().forEach(states::add);
@@ -404,7 +491,16 @@ final class FaweWorldEditor {
         }
         result.addProperty("models", Base64.getEncoder().encodeToString(compressed.toByteArray()));
         result.addProperty("compressedModels", true);
-        return result;
+    }
+
+    private static int clipboardVolume(BlockVector3 size) {
+        if (size.x() < 1 || size.y() < 1 || size.z() < 1)
+            throw new IllegalArgumentException("Invalid clipboard dimensions");
+        long layer = (long) size.x() * size.z();
+        // FAWE's clipboard storage indexes positions with an int.
+        if (layer > (Integer.MAX_VALUE - 1) / size.y())
+            throw new IllegalArgumentException("Clipboard exceeds FAWE's addressable size");
+        return (int) (layer * size.y());
     }
 
     private static byte[] schematicBytes(String encoded) {
@@ -442,29 +538,36 @@ final class FaweWorldEditor {
         return new JsonPrimitive(Base64.getEncoder().encodeToString(output.toByteArray()));
     }
 
-    private static JsonElement load(State state, byte[] data) throws IOException {
+    private static JsonElement load(State state, byte[] data, boolean retain) throws IOException {
         // Validate the expanded NBT and dimensions before passing an uploaded file to FAWE.
         var root = NbtIo.readCompressed(new ByteArrayInputStream(data), NbtAccounter.create(MAX_SCHEMATIC_NBT));
         var schematic = root.getCompound("Schematic").orElse(root);
-        var format = switch (schematic.getIntOr("Version", 0)) {
+        int version = schematic.getIntOr("Version", 0);
+        var format = switch (version) {
             case 1 -> BuiltInClipboardFormat.SPONGE_V1_SCHEMATIC;
             case 2 -> BuiltInClipboardFormat.FAST_V2;
             case 3 -> BuiltInClipboardFormat.FAST_V3;
             default -> throw new IOException("Unsupported Sponge schematic version");
         };
-        var dimensions = BlockVector3.at(schematic.getIntOr("Width", 0), schematic.getIntOr("Height", 0),
-                schematic.getIntOr("Length", 0));
-        new Bounds(BlockVector3.ZERO, dimensions.subtract(BlockVector3.ONE)).volume();
+        var dimensions = BlockVector3.at(schematic.getIntOr("Width", 0) & 0xFFFF,
+                schematic.getIntOr("Height", 0) & 0xFFFF, schematic.getIntOr("Length", 0) & 0xFFFF);
+        int volume = clipboardVolume(dimensions);
+        var blockData = version == 3
+                ? schematic.getCompound("Blocks").flatMap(blocks -> blocks.getByteArray("Data"))
+                : schematic.getByteArray("BlockData");
+        // Each block occupies at least one byte in the palette index array.
+        if (blockData.isEmpty() || blockData.get().length < volume)
+            throw new IOException("Schematic block data does not cover its dimensions");
         UUID id = UUID.randomUUID();
         try (var reader = format.getReader(new ByteArrayInputStream(data))) {
             Clipboard clipboard = reader.read(id, size -> {
-                var bounds = new Bounds(BlockVector3.ZERO, size.subtract(BlockVector3.ONE));
-                bounds.volume();
-                return Clipboard.create(new CuboidRegion(null, bounds.min(), bounds.max(), false), id);
+                if (!size.equals(dimensions)) throw new IllegalArgumentException("Schematic dimensions do not match");
+                return Clipboard.create(new CuboidRegion(null, BlockVector3.ZERO, size.subtract(BlockVector3.ONE), false), id);
             });
             try {
                 JsonObject result = preview(clipboard, id);
-                state.replace(clipboard, id, null, true);
+                if (retain) state.retained.put(id, new RetainedClipboard(clipboard, true));
+                else state.replace(clipboard, id, null, true);
                 return result;
             } catch (RuntimeException | IOException error) {
                 clipboard.close();
@@ -475,17 +578,28 @@ final class FaweWorldEditor {
 
     private JsonElement place(State state, BukkitPlayer actor, World world, Area area, UUID id, BlockVector3 target,
                                      boolean move, boolean includeAir, boolean pasteImportedNbt, int turns,
-                                     boolean flip, WorldEditMasks masks) throws IOException {
+                                     boolean flip, BoxOrientation orientation, WorldEditMasks masks, boolean consume) throws IOException {
         Clipboard clipboard = clipboard(state, id);
+        var retained = state.retained.get(id);
+        boolean imported = retained == null ? state.imported : retained.imported();
+        if (move && retained != null) throw new IllegalArgumentException("A staged clipboard can only be pasted");
         BlockVector3 min = clipboard.getMinimumPoint();
         BlockVector3 span = clipboard.getDimensions().subtract(1, 1, 1);
-        BlockVector3 rotatedSpan = turns % 2 == 0 ? span : BlockVector3.at(span.z(), span.y(), span.x());
+        BlockVector3 dimensions = clipboard.getDimensions();
+        BlockVector3 rotatedSpan;
+        if (orientation == null) {
+            rotatedSpan = turns % 2 == 0 ? span : BlockVector3.at(span.z(), span.y(), span.x());
+        } else {
+            var size = orientation.dimensions(dimensions.x(), dimensions.y(), dimensions.z());
+            rotatedSpan = BlockVector3.at(size.getX() - 1, size.getY() - 1, size.getZ() - 1);
+        }
         area.require(new Bounds(target, target.add(rotatedSpan)));
         BlockVector3 source = state.source;
         if (move) {
             if (source == null) throw new IllegalArgumentException("Select a build and choose Move first");
             area.require(new Bounds(source, source.add(span)));
-            if (source.equals(target) && turns == 0 && !flip) throw new IllegalArgumentException("Move or rotate the preview first");
+            boolean unchanged = orientation == null ? turns == 0 && !flip : orientation.equals(BoxOrientation.IDENTITY);
+            if (source.equals(target) && unchanged) throw new IllegalArgumentException("Move or rotate the preview first");
         }
         String action = move ? "Move" : "Paste";
         var transform = new AffineTransform().rotateY(-90.0 * turns);
@@ -494,10 +608,11 @@ final class FaweWorldEditor {
             var rules = masks.bind(move ? edit : clipboard, edit);
             var strippedNbt = move ? actor.getLimit().STRIP_NBT : null;
             Map<BlockVector3, BaseBlock> changes = new LinkedHashMap<>();
+            var orientedStates = new HashMap<BlockState, BlockState>();
             List<BlockVector3> clear = new ArrayList<>();
             for (BlockVector3 point : clipboard.getRegion()) {
                 BaseBlock block = clipboard.getFullBlock(point);
-                if (state.imported && !pasteImportedNbt && block.getNbtReference() != null)
+                if (imported && !pasteImportedNbt && block.getNbtReference() != null)
                     throw new IllegalArgumentException("Pasting imported block entity data requires worldedit.setnbt");
                 BlockVector3 offset = point.subtract(min);
                 boolean air = block.getBlockType().getMaterial().isAir();
@@ -509,18 +624,38 @@ final class FaweWorldEditor {
                         throw new IllegalArgumentException("The source changed after preview. Select Move again.");
                 }
                 if (!air || includeAir) {
-                    BlockVector3 rotated = switch (turns) {
-                        case 1 -> BlockVector3.at(span.z() - offset.z(), offset.y(), offset.x());
-                        case 2 -> BlockVector3.at(span.x() - offset.x(), offset.y(), span.z() - offset.z());
-                        case 3 -> BlockVector3.at(offset.z(), offset.y(), span.x() - offset.x());
-                        default -> offset;
-                    };
-                    if (flip) rotated = BlockVector3.at(rotatedSpan.x() - rotated.x(), rotated.y(), rotated.z());
+                    BlockVector3 rotated;
+                    if (orientation == null) {
+                        rotated = switch (turns) {
+                            case 1 -> BlockVector3.at(span.z() - offset.z(), offset.y(), offset.x());
+                            case 2 -> BlockVector3.at(span.x() - offset.x(), offset.y(), span.z() - offset.z());
+                            case 3 -> BlockVector3.at(offset.z(), offset.y(), span.x() - offset.x());
+                            default -> offset;
+                        };
+                        if (flip) rotated = BlockVector3.at(rotatedSpan.x() - rotated.x(), rotated.y(), rotated.z());
+                    } else {
+                        var pointInBox = orientation.position(offset.x(), offset.y(), offset.z(),
+                                dimensions.x(), dimensions.y(), dimensions.z());
+                        rotated = BlockVector3.at(pointInBox.getX(), pointInBox.getY(), pointInBox.getZ());
+                    }
                     BlockVector3 destination = target.add(rotated);
                     BlockVector3 sourcePoint = move ? source.add(offset) : point;
                     if (!rules.source().test(sourcePoint) || !rules.destination().test(destination)) continue;
-                    BaseBlock oriented = turns == 0 ? block : BlockTransformExtent.transform(block, transform);
-                    changes.put(destination, flip ? BlockTransformExtent.transform(oriented, mirror) : oriented);
+                    BaseBlock oriented;
+                    if (orientation == null) {
+                        oriented = turns == 0 ? block : BlockTransformExtent.transform(block, transform);
+                        if (flip) oriented = BlockTransformExtent.transform(oriented, mirror);
+                    } else {
+                        var original = block.toImmutableState();
+                        var updated = orientedStates.computeIfAbsent(original, key -> {
+                            if (!(BukkitAdapter.adapt(key) instanceof CraftBlockData data)) return key;
+                            var nativeState = data.getState();
+                            var rotatedState = orientation.state(nativeState);
+                            return rotatedState == nativeState ? key : BukkitAdapter.adapt(CraftBlockData.fromData(rotatedState));
+                        });
+                        oriented = updated == original ? block : updated.toBaseBlock(block.getNbtReference());
+                    }
+                    changes.put(destination, oriented);
                     if (move && !air) clear.add(sourcePoint);
                 }
             }
@@ -531,6 +666,7 @@ final class FaweWorldEditor {
             return changes;
         });
         if (move) state.source = null;
+        if (consume && result.get("complete").getAsBoolean()) state.release(id);
         return result;
     }
 
@@ -684,6 +820,7 @@ final class FaweWorldEditor {
         if (!complete || containerPlaced) sealed = history.seal(actor.getUniqueId(), area.worldId(), applied);
         var result = new JsonObject();
         result.addProperty("applied", applied.size());
+        result.addProperty("complete", complete);
         result.addProperty("message", action + ": " + applied.size() + " block(s)"
                 + (complete ? "" : " ? FAWE stopped the edit"));
         if (sealed != null) result.addProperty("history", sealed);
