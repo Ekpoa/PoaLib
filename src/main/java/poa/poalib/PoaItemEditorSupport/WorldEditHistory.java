@@ -6,6 +6,8 @@ import com.sk89q.worldedit.extension.input.ParserContext;
 import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.util.concurrency.LazyReference;
 import com.sk89q.worldedit.world.World;
+import com.sk89q.worldedit.world.biome.BiomeType;
+import com.sk89q.worldedit.world.biome.BiomeTypes;
 import com.sk89q.worldedit.world.block.BaseBlock;
 import org.enginehub.linbus.stream.LinBinaryIO;
 import org.enginehub.linbus.tree.LinRootEntry;
@@ -39,6 +41,8 @@ import java.util.zip.GZIPOutputStream;
 /** Axiom-style forward/backward history files. Only the server can mint a replay record. */
 final class WorldEditHistory {
     record Delta(BlockVector3 position, BaseBlock before, BaseBlock after) {}
+    record BiomeDelta(BlockVector3 position, BiomeType before, BiomeType after) {}
+    record Changes(List<Delta> blocks, List<BiomeDelta> biomes) {}
 
     private static final int MAX_POINTS = 262_144;
     private static final int MAX_BINARY = 12 * 1024 * 1024;
@@ -118,6 +122,29 @@ final class WorldEditHistory {
                 out.writeInt(palette.get(delta.after()));
             }
         }
+        return sealPayload(player, world, data);
+    }
+
+    String sealBiomes(UUID player, UUID world, List<BiomeDelta> deltas) throws IOException {
+        if (deltas.isEmpty()) return null;
+        if (deltas.size() > MAX_POINTS) throw new IOException("Edit exceeds the history volume limit");
+        var data = new ByteArrayOutputStream();
+        try (var out = new DataOutputStream(new GZIPOutputStream(data))) {
+            out.writeInt(2);
+            out.writeInt(deltas.size());
+            for (var delta : deltas) {
+                var point = delta.position();
+                out.writeInt(point.x());
+                out.writeInt(point.y());
+                out.writeInt(point.z());
+                out.writeUTF(delta.before().id());
+                out.writeUTF(delta.after().id());
+            }
+        }
+        return sealPayload(player, world, data);
+    }
+
+    private String sealPayload(UUID player, UUID world, ByteArrayOutputStream data) throws IOException {
         if (data.size() > MAX_BINARY) throw new IOException("Edit exceeds the history size limit");
         byte[] iv = new byte[IV_BYTES];
         random.nextBytes(iv);
@@ -129,7 +156,7 @@ final class WorldEditHistory {
         }
     }
 
-    List<Delta> open(BukkitPlayer actor, World world, UUID worldId, String token) throws IOException {
+    Changes open(BukkitPlayer actor, World world, UUID worldId, String token) throws IOException {
         int maximum = MAX_BINARY + IV_BYTES + 16;
         if (token.isEmpty() || token.length() > 4 * ((maximum + 2) / 3))
             throw new IOException("Invalid history record size");
@@ -152,7 +179,9 @@ final class WorldEditHistory {
         context.setWorld(world);
         context.setRestricted(false);
         try (var in = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(decoded)))) {
-            if (in.readInt() != 1) throw new IOException("Unsupported history version");
+            int version = in.readInt();
+            if (version == 2) return new Changes(List.of(), readBiomes(in));
+            if (version != 1) throw new IOException("Unsupported history version");
             int paletteSize = in.readInt();
             if (paletteSize < 1 || paletteSize > MAX_POINTS * 2) throw new IOException("Invalid history palette");
             var palette = new ArrayList<BaseBlock>(paletteSize);
@@ -175,8 +204,22 @@ final class WorldEditHistory {
                 var pos = BlockVector3.at(in.readInt(), in.readInt(), in.readInt());
                 result.add(new Delta(pos, palette.get(in.readInt()), palette.get(in.readInt())));
             }
-            return result;
+            return new Changes(result, List.of());
         }
+    }
+
+    private static List<BiomeDelta> readBiomes(DataInputStream in) throws IOException {
+        int count = in.readInt();
+        if (count < 1 || count > MAX_POINTS) throw new IOException("Invalid biome history volume");
+        var deltas = new ArrayList<BiomeDelta>(count);
+        for (int i = 0; i < count; i++) {
+            var point = BlockVector3.at(in.readInt(), in.readInt(), in.readInt());
+            var before = BiomeTypes.get(in.readUTF());
+            var after = BiomeTypes.get(in.readUTF());
+            if (before == null || after == null) throw new IOException("A biome from this edit is unavailable");
+            deltas.add(new BiomeDelta(point, before, after));
+        }
+        return deltas;
     }
 
     static boolean matches(BaseBlock left, BaseBlock right) {

@@ -43,6 +43,8 @@ final class EditorRequests {
                     result.addProperty("worldEditModelPreviews", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditBoxRotation", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditMultiPlace", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditBrushOptions", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditTerrainBrushPlans", worldEditor != null && worldEditor.available());
                     return result;
                 };
             }

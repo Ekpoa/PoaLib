@@ -20,7 +20,14 @@ final class WorldBrushes {
         PAINT("worldedit.brush.sphere"),
         ELEVATE("worldedit.brush.height"),
         SHRINK("worldedit.brush.height"),
-        DISTORT("worldedit.brush.deform");
+        DISTORT("worldedit.brush.deform"),
+        ROUGHEN("worldedit.brush.deform"),
+        SMOOTH("worldedit.brush.deform"),
+        SCULPT("worldedit.brush.deform"),
+        SHATTER("worldedit.brush.deform"),
+        ROCK("worldedit.brush.sphere"),
+        WELD("worldedit.brush.deform"),
+        MELT("worldedit.brush.deform");
 
         final String permission;
 
@@ -33,10 +40,32 @@ final class WorldBrushes {
         OFF, SMOOTH, ROUGH
     }
 
-    enum Shape { SPHERE, CUBE, DISC }
+    enum Shape {
+        SPHERE, CUBE, DISC, OCTAHEDRON;
+
+        boolean contains(int x, int y, int z, int radius) {
+            return switch (this) {
+                case CUBE -> Math.abs(x) <= radius && Math.abs(y) <= radius && Math.abs(z) <= radius;
+                case OCTAHEDRON -> (long) Math.abs(x) + Math.abs(y) + Math.abs(z) <= radius;
+                case SPHERE, DISC -> (this != DISC || y == 0)
+                        && (long) x * x + (long) y * y + (long) z * z <= (long) radius * radius + radius;
+            };
+        }
+    }
+
+    private static final BlockVector3[] FACES = {
+            BlockVector3.at(1, 0, 0), BlockVector3.at(-1, 0, 0), BlockVector3.at(0, 1, 0),
+            BlockVector3.at(0, -1, 0), BlockVector3.at(0, 0, 1), BlockVector3.at(0, 0, -1)
+    };
+
+    record Roughen(int ratio, int faces, boolean add, boolean remove, int seed) {}
+    enum ShatterAxis { VOLUME, X, Y, Z }
+    record Shatter(int scale, int width, ShatterAxis axis, int seed, boolean material) {}
+    record Rock(int scale, int seed, double noisiness, double smoothing, double meld, boolean replace, boolean extend) {}
 
     record Stroke(Tool tool, int radius, int strength, Noise noise, Shape shape, String material,
-                  List<BlockVector3> samples) {}
+                  List<BlockVector3> samples, Roughen roughen, SmoothBrush.Options smooth, SculptBrush.Options sculpt,
+                  Shatter shatter, Rock rock, SmoothBrush.Morph morph) {}
 
     static Stroke decode(JsonObject json) {
         Tool tool = Tool.valueOf(json.get("tool").getAsString());
@@ -50,11 +79,51 @@ final class WorldBrushes {
         String material = material(json);
         List<BlockVector3> samples = new ArrayList<>(values.size());
         values.forEach(value -> samples.add(FaweWorldEditor.position(value)));
-        return new Stroke(tool, radius, strength, noise, shape, material, samples);
+        Roughen roughen = null;
+        if (tool == Tool.ROUGHEN) {
+            int ratio = json.get("roughenRatio").getAsBigDecimal().intValueExact();
+            int faces = json.get("roughenFaces").getAsBigDecimal().intValueExact();
+            if (radius > 32 || ratio < 0 || ratio > 100 || faces < 1 || faces > 4)
+                throw new IllegalArgumentException("Invalid Roughen radius, ratio or face count");
+            roughen = new Roughen(ratio, faces, json.get("roughenAdd").getAsBoolean(),
+                    json.get("roughenRemove").getAsBoolean(), json.get("strokeId").getAsString().hashCode());
+        }
+        var smooth = tool == Tool.SMOOTH ? SmoothBrush.Options.read(json, radius) : null;
+        var sculpt = tool == Tool.SCULPT ? SculptBrush.Options.read(json, radius) : null;
+        Shatter shatter = null;
+        if (tool == Tool.SHATTER) {
+            int scale = json.get("shatterScale").getAsBigDecimal().intValueExact();
+            int width = json.get("shatterWidth").getAsBigDecimal().intValueExact();
+            if (radius > 32 || scale < 0 || scale > 50 || width < 1 || width > 8)
+                throw new IllegalArgumentException("Invalid Shatter radius, scale or width");
+            shatter = new Shatter(scale, width, ShatterAxis.valueOf(json.get("shatterAxis").getAsString()),
+                    json.get("shatterSeed").getAsInt(), json.get("shatterMaterial").getAsBoolean());
+        }
+        Rock rock = null;
+        if (tool == Tool.ROCK) {
+            int scale = json.get("rockScale").getAsBigDecimal().intValueExact();
+            double noisiness = json.get("rockNoisiness").getAsDouble();
+            double smoothing = json.get("rockSmoothing").getAsDouble();
+            double meld = json.get("rockMeld").getAsDouble();
+            if (radius > 32 || scale < 5 || scale > 30 || !between(noisiness, 0, 1)
+                    || !between(smoothing, 0, 5) || !between(meld, 0, 3))
+                throw new IllegalArgumentException("Invalid Rock brush options");
+            rock = new Rock(scale, json.get("rockSeed").getAsInt(), noisiness, smoothing, meld,
+                    json.get("rockReplace").getAsBoolean(), json.get("rockExtend").getAsBoolean());
+        }
+        var morph = tool == Tool.WELD || tool == Tool.MELT ? SmoothBrush.Morph.read(json, radius, tool == Tool.WELD) : null;
+        return new Stroke(tool, radius, strength, noise, shape, material, samples, roughen, smooth, sculpt, shatter, rock, morph);
+    }
+
+    private static boolean between(double value, double min, double max) {
+        return Double.isFinite(value) && value >= min && value <= max;
     }
 
     static String material(JsonObject json) {
-        String material = json.get("material").getAsString();
+        return material(json.get("material").getAsString());
+    }
+
+    static String material(String material) {
         if (material.length() > 64 || !material.matches("[a-z0-9_.:-]+"))
             throw new IllegalArgumentException("Invalid brush material");
         return material;
@@ -63,14 +132,27 @@ final class WorldBrushes {
     static Map<BlockVector3, BaseBlock> plan(BukkitPlayer actor, World world, Extent blocks,
                                             FaweWorldEditor.Area area, Stroke stroke, WorldEditMasks.Bound masks) {
         Map<BlockVector3, BaseBlock> changes = new LinkedHashMap<>();
-        BaseBlock paint = stroke.tool() == Tool.PAINT ? paintMaterial(actor, world, stroke.material()) : null;
+        BaseBlock paint = stroke.tool() == Tool.PAINT || stroke.rock() != null || stroke.tool() == Tool.WELD
+                ? paintMaterial(actor, world, stroke.material()) : null;
+        if (stroke.shatter() != null) {
+            paint = stroke.shatter().material() ? paintMaterial(actor, world, stroke.material())
+                    : BlockTypes.AIR.getDefaultState().toBaseBlock();
+        }
         for (BlockVector3 center : stroke.samples()) {
             area.require(center);
             if (stroke.tool() == Tool.ELEVATE || stroke.tool() == Tool.SHRINK) {
                 heightBrush(blocks, area, stroke, center, changes, masks);
+            } else if (stroke.smooth() != null) {
+                SmoothBrush.plan(blocks, area, masks, changes, stroke.shape(), center, stroke.radius(), stroke.smooth());
+            } else if (stroke.morph() != null) {
+                SmoothBrush.morph(blocks, area, masks, changes, stroke.shape(), center, stroke.radius(), stroke.morph(), paint);
+            } else if (stroke.sculpt() != null) {
+                SculptBrush.plan(blocks, area, masks, changes, stroke.shape(), center, stroke.radius(), stroke.sculpt());
             } else {
                 volumeBrush(blocks, area, stroke, center, paint, changes, masks);
             }
+            if (changes.size() > 262_144)
+                throw new IllegalArgumentException("This brush batch exceeds the world editor history capacity");
         }
         return changes;
     }
@@ -100,6 +182,7 @@ final class WorldBrushes {
             for (int z = Math.max(-radius, area.minZ() - center.z()); z <= Math.min(radius, area.maxZ() - center.z()); z++) {
                 double distance = Math.hypot(x, z);
                 if (stroke.shape() == Shape.CUBE) distance = Math.max(Math.abs(x), Math.abs(z));
+                if (stroke.shape() == Shape.OCTAHEDRON) distance = (long) Math.abs(x) + Math.abs(z);
                 if (distance > radius) continue;
                 BlockVector3 column = center.add(x, 0, z);
                 if (!enabled(stroke.noise(), column)) continue;
@@ -153,13 +236,29 @@ final class WorldBrushes {
                         long edge = Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z)));
                         distanceSq = edge * edge;
                     }
+                    if (stroke.shape() == Shape.OCTAHEDRON) {
+                        long distance = (long) Math.abs(x) + Math.abs(y) + Math.abs(z);
+                        distanceSq = distance * distance;
+                    }
                     if (distanceSq > radiusSq) continue;
                     BlockVector3 point = center.add(x, y, z);
                     if (!area.contains(point) || changes.containsKey(point)) continue;
                     BaseBlock current = blocks.getFullBlock(point);
                     if (current.getNbtReference() != null || !masks.destination().test(point)) continue;
-                    if (paint != null) {
+                    if (stroke.rock() != null) {
+                        double distance = Math.sqrt(distanceSq / radiusSq);
+                        if (rockIncludes(blocks, area, point, distance, stroke.rock())
+                                && (air(current) || stroke.rock().replace() && masks.source().test(point))) {
+                            changes.put(point, paint);
+                            if (stroke.rock().extend()) extendRock(blocks, area, point, paint, changes, masks);
+                        }
+                    } else if (stroke.shatter() != null) {
+                        if (!air(current) && masks.source().test(point) && onFracture(point, stroke.shatter())) changes.put(point, paint);
+                    } else if (paint != null) {
                         if (!air(current) && enabled(stroke.noise(), point) && masks.source().test(point)) changes.put(point, paint);
+                    } else if (stroke.roughen() != null) {
+                        var next = roughen(blocks, area, point, current, stroke.roughen(), masks);
+                        if (next != null) changes.put(point, next);
                     } else {
                         double frequency = stroke.noise() == Noise.ROUGH ? .25 : stroke.noise() == Noise.SMOOTH ? .03125 : .0625;
                         var air = BlockTypes.AIR.getDefaultState().toBaseBlock();
@@ -178,6 +277,101 @@ final class WorldBrushes {
                 }
             }
         }
+    }
+
+    private static boolean rockIncludes(Extent blocks, FaweWorldEditor.Area area, BlockVector3 point,
+                                        double distance, Rock options) {
+        double noise = (noise(point, options.scale(), options.seed()) + 1) * .5;
+        if (options.smoothing() > 0) {
+            int offset = Math.max(1, (int) Math.round(options.smoothing()));
+            double total = noise * 2;
+            for (var face : FACES)
+                total += (noise(point.add(face.x() * offset, face.y() * offset, face.z() * offset),
+                        options.scale(), options.seed()) + 1) * .5;
+            noise = mix(noise, total / 8, options.smoothing() / 5);
+        }
+        double influence = 0;
+        if (options.meld() > 0) {
+            int neighbors = 0;
+            for (var face : FACES) {
+                var adjacent = point.add(face);
+                if (area.contains(adjacent) && blocks.getBlock(adjacent).getBlockType().getMaterial().isSolid()) neighbors++;
+            }
+            influence = neighbors * options.meld() / 18;
+        }
+        return distance <= 1 - options.noisiness() * (1 - noise) + influence;
+    }
+
+    private static void extendRock(Extent blocks, FaweWorldEditor.Area area, BlockVector3 point, BaseBlock material,
+                                   Map<BlockVector3, BaseBlock> changes, WorldEditMasks.Bound masks) {
+        for (var below = point.add(0, -1, 0); area.contains(below); below = below.add(0, -1, 0)) {
+            if (changes.containsKey(below)) break;
+            var state = blocks.getFullBlock(below);
+            if (!air(state) || state.getNbtReference() != null || !masks.destination().test(below)) break;
+            changes.put(below, material);
+            if (changes.size() > 262_144)
+                throw new IllegalArgumentException("This brush batch exceeds the world editor history capacity");
+        }
+    }
+
+    private static boolean onFracture(BlockVector3 point, Shatter options) {
+        double spacing = Math.max(1, options.scale());
+        boolean omitX = options.axis() == ShatterAxis.X;
+        boolean omitY = options.axis() == ShatterAxis.Y;
+        boolean omitZ = options.axis() == ShatterAxis.Z;
+        double x = omitX ? 0 : point.x() / spacing;
+        double y = omitY ? 0 : point.y() / spacing;
+        double z = omitZ ? 0 : point.z() / spacing;
+        int gx = (int) Math.floor(x), gy = (int) Math.floor(y), gz = (int) Math.floor(z);
+        double nearest = Double.POSITIVE_INFINITY, second = nearest;
+        for (int ix = gx - (omitX ? 0 : 1); ix <= gx + (omitX ? 0 : 1); ix++) {
+            for (int iy = gy - (omitY ? 0 : 1); iy <= gy + (omitY ? 0 : 1); iy++) {
+                for (int iz = gz - (omitZ ? 0 : 1); iz <= gz + (omitZ ? 0 : 1); iz++) {
+                    double dx = omitX ? 0 : ix + (1 + sample(ix, iy, iz, options.seed())) * .5 - x;
+                    double dy = omitY ? 0 : iy + (1 + sample(ix, iy, iz, options.seed() + 17)) * .5 - y;
+                    double dz = omitZ ? 0 : iz + (1 + sample(ix, iy, iz, options.seed() + 43)) * .5 - z;
+                    double distance = dx * dx + dy * dy + dz * dz;
+                    if (distance < nearest) {
+                        second = nearest;
+                        nearest = distance;
+                    } else {
+                        second = Math.min(second, distance);
+                    }
+                }
+            }
+        }
+        return (Math.sqrt(second) - Math.sqrt(nearest)) * spacing < options.width();
+    }
+
+    private static BaseBlock roughen(Extent blocks, FaweWorldEditor.Area area, BlockVector3 point,
+                                     BaseBlock current, Roughen options, WorldEditMasks.Bound masks) {
+        boolean empty = air(current);
+        if (empty ? !options.add() : !options.remove() || !masks.source().test(point)) return null;
+        double probability = options.ratio() / (options.add() && options.remove() ? 200.0 : 100.0);
+        if ((sample(point.x(), point.y(), point.z(), options.seed()) + 1) * .5 >= probability) return null;
+
+        int solidFaces = 0;
+        BaseBlock donor = null;
+        for (var face : FACES) {
+            var neighbor = point.add(face);
+            if (!area.contains(neighbor)) return null;
+            var block = blocks.getFullBlock(neighbor);
+            if (!air(block)) {
+                solidFaces++;
+                if (empty && block.getNbtReference() == null && masks.source().test(neighbor)) donor = block;
+            }
+        }
+        if (solidFaces == 0 || solidFaces == FACES.length) return null;
+        if (empty) return solidFaces >= options.faces() ? donor : null;
+        return FACES.length - solidFaces >= options.faces() ? BlockTypes.AIR.getDefaultState().toBaseBlock() : null;
+    }
+
+    static boolean hasExposedFace(Extent blocks, FaweWorldEditor.Area area, BlockVector3 point) {
+        for (var face : FACES) {
+            var adjacent = point.add(face);
+            if (area.contains(adjacent) && !blocks.getBlock(adjacent).getBlockType().getMaterial().isSolid()) return true;
+        }
+        return false;
     }
 
     private static boolean air(BaseBlock block) {

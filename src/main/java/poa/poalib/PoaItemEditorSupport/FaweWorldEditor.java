@@ -10,6 +10,7 @@ import com.sk89q.worldedit.WorldEditException;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
 import com.sk89q.worldedit.bukkit.BukkitPlayer;
 import com.sk89q.worldedit.extent.AbstractDelegateExtent;
+import com.sk89q.worldedit.extent.Extent;
 import com.sk89q.worldedit.extent.clipboard.BlockArrayClipboard;
 import com.sk89q.worldedit.extent.clipboard.Clipboard;
 import com.sk89q.worldedit.extent.clipboard.io.BuiltInClipboardFormat;
@@ -18,11 +19,15 @@ import com.sk89q.worldedit.math.BlockVector3;
 import com.sk89q.worldedit.math.transform.AffineTransform;
 import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.world.World;
+import com.sk89q.worldedit.world.biome.BiomeType;
+import com.sk89q.worldedit.world.biome.BiomeTypes;
 import com.sk89q.worldedit.world.block.BaseBlock;
 import com.sk89q.worldedit.world.block.BlockState;
 import com.sk89q.worldedit.world.block.BlockTypes;
 import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
 import org.bukkit.Chunk;
@@ -40,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +55,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.zip.DeflaterOutputStream;
+import java.util.zip.InflaterInputStream;
 
 /** Captures Bukkit state on the server thread, then performs bounded FAWE work on the editor worker. */
 final class FaweWorldEditor {
@@ -57,10 +64,23 @@ final class FaweWorldEditor {
     private static final int GHOST_SECTION_SIZE = 32;
     private static final int MAX_PAINT_BATCH = 32_768;
     private static final int MAX_STROKE_SNAPSHOT = 262_144;
+    private static final int TERRAIN_CHANGE_BYTES = 2 * Long.BYTES + 2 * Integer.BYTES;
+    // A Smooth destination and its material source can be on opposite sides of the brush and its Gaussian halo.
+    private static final int MAX_TERRAIN_DONOR_OFFSET = 2 * 24 + 20;
     private static final int MAX_SCHEMATIC_BYTES = 8 * 1024 * 1024;
     private static final long MAX_SCHEMATIC_NBT = 32L * 1024 * 1024;
     private static final String COPY = "worldedit.clipboard.copy";
     private static final String PASTE = "worldedit.clipboard.paste";
+
+    private enum TerrainTool {
+        SMOOTH("Smooth"), MELT("Melt"), EXPAND("Expand");
+
+        final String label;
+
+        TerrainTool(String label) {
+            this.label = label;
+        }
+    }
 
     private final Plugin fawe;
     private final WorldEditHistory history;
@@ -302,13 +322,61 @@ final class FaweWorldEditor {
                             brush(state, actor, world, area, stroke, masks, id, finished));
                 };
             }
+            case "terrain_brush_plan" -> {
+                var tool = TerrainTool.valueOf(json.get("tool").getAsString());
+                var face = tool == TerrainTool.EXPAND ? Direction.valueOf(json.get("face").getAsString()) : null;
+                var masks = WorldEditMasks.read(json);
+                var palette = terrainPalette(json.getAsJsonArray("palette"));
+                var changes = terrainChanges(json.get("changes").getAsString());
+                yield player -> {
+                    require(player, WorldBrushes.Tool.SMOOTH.permission);
+                    return work(player, (state, actor, world, area) ->
+                            applyTerrainPlan(actor, world, area, tool, face, masks, palette, changes));
+                };
+            }
             case "paint_points" -> {
                 String material = WorldBrushes.material(json);
                 long[] points = paintPoints(json.get("points").getAsString());
+                var palette = paintPalette(json, material, points.length);
+                boolean freehand = json.has("freehand") && json.get("freehand").getAsBoolean();
+                boolean copyProperties = json.has("copyProperties") && json.get("copyProperties").getAsBoolean();
+                UUID pattern = json.has("patternClipboard") ? UUID.fromString(json.get("patternClipboard").getAsString()) : null;
+                boolean stamp = json.has("stampClipboard") && json.get("stampClipboard").getAsBoolean();
+                boolean surfaceOnly = json.has("surfaceOnly") && json.get("surfaceOnly").getAsBoolean();
                 var masks = WorldEditMasks.read(json);
                 yield player -> {
                     require(player, WorldBrushes.Tool.PAINT.permission);
-                    return work(player, (state, actor, world, area) -> paint(actor, world, area, points, material, masks));
+                    if (pattern != null) {
+                        require(player, PASTE);
+                        return work(player, (state, actor, world, area) ->
+                                paintClipboard(actor, world, area, clipboard(state, pattern), points, masks, stamp, surfaceOnly));
+                    }
+                    return work(player, (state, actor, world, area) ->
+                            paint(actor, world, area, points, palette, masks, freehand, copyProperties));
+                };
+            }
+            case "paint_biomes" -> {
+                String biomeId = WorldBrushes.material(json.get("biome").getAsString());
+                long[] points = paintPoints(json.get("points").getAsString());
+                boolean vertical = json.get("vertical").getAsBoolean();
+                var masks = WorldEditMasks.read(json);
+                yield player -> {
+                    require(player, "worldedit.biome.set");
+                    return work(player, (state, actor, world, area) -> {
+                        var biome = BiomeTypes.get(biomeId);
+                        if (biome == null) throw new IllegalArgumentException("Unknown biome " + biomeId);
+                        return paintBiomes(actor, world, area, biome, points, vertical, masks);
+                    });
+                };
+            }
+            case "flood_fill" -> {
+                BlockVector3 start = position(json.get("start"));
+                var flood = FloodBrush.Options.read(json);
+                var masks = WorldEditMasks.read(json);
+                String material = WorldBrushes.material(json);
+                yield player -> {
+                    require(player, WorldBrushes.Tool.PAINT.permission);
+                    return work(player, (state, actor, world, area) -> floodFill(actor, world, area, start, flood, masks, material));
                 };
             }
             case "history_replay" -> {
@@ -715,14 +783,277 @@ final class FaweWorldEditor {
         return unique.toLongArray();
     }
 
-    private JsonObject paint(BukkitPlayer actor, World world, Area area, long[] positions, String material, WorldEditMasks masks) throws IOException {
-        BaseBlock paint = WorldBrushes.paintMaterial(actor, world, material);
+    private static List<String> terrainPalette(JsonArray entries) {
+        if (entries == null || entries.isEmpty() || entries.size() > 65_536)
+            throw new IllegalArgumentException("Invalid terrain block palette");
+        var states = new ArrayList<String>(entries.size());
+        for (var entry : entries) {
+            if (!entry.isJsonPrimitive() || !entry.getAsJsonPrimitive().isString())
+                throw new IllegalArgumentException("Invalid terrain block state");
+            String state = entry.getAsString();
+            if (state.isEmpty() || state.length() > 512) throw new IllegalArgumentException("Invalid terrain block state");
+            states.add(state);
+        }
+        return states;
+    }
+
+    private static ByteBuffer terrainChanges(String encoded) {
+        int maxBytes = MAX_STROKE_SNAPSHOT * TERRAIN_CHANGE_BYTES;
+        if (encoded.isEmpty() || encoded.length() > 4 * ((maxBytes + 8192 + 2) / 3))
+            throw new IllegalArgumentException("Invalid terrain stroke size");
+        byte[] changes;
+        try (var stream = new InflaterInputStream(new ByteArrayInputStream(Base64.getDecoder().decode(encoded)))) {
+            changes = stream.readNBytes(maxBytes + 1);
+        } catch (IOException error) {
+            throw new IllegalArgumentException("Invalid compressed terrain stroke", error);
+        }
+        if (changes.length == 0 || changes.length > maxBytes || changes.length % TERRAIN_CHANGE_BYTES != 0)
+            throw new IllegalArgumentException("Invalid terrain stroke");
+        return ByteBuffer.wrap(changes);
+    }
+
+    private JsonObject applyTerrainPlan(BukkitPlayer actor, World world, Area area, TerrainTool tool, Direction face,
+                                        WorldEditMasks masks, List<String> palette, ByteBuffer input) throws IOException {
+        int count = input.remaining() / TERRAIN_CHANGE_BYTES;
+        checkLimit(actor, count);
+        var seen = new LongOpenHashSet(count);
+        var changes = new ArrayList<WorldEditHistory.Delta>(count);
+        var names = new HashMap<BlockState, String>();
+        var allowed = new HashSet<String>();
+        var air = BlockTypes.AIR.getDefaultState().toBaseBlock();
+        try (EditSession edit = editSession(actor, world)) {
+            var regions = edit.getRegionExtent();
+            var rules = masks.bind(edit, edit);
+            while (input.hasRemaining()) {
+                long packed = input.getLong();
+                var point = terrainPosition(packed);
+                var donor = terrainPosition(input.getLong());
+                int expected = input.getInt();
+                int replacement = input.getInt();
+                if (!seen.add(packed) || expected < 0 || expected >= palette.size()
+                        || replacement < -1 || replacement >= palette.size())
+                    throw new IllegalArgumentException("Invalid terrain block change");
+                area.require(point);
+                if (regions != null && !regions.contains(point))
+                    throw new IllegalArgumentException("Terrain stroke intersects a protected region");
+                var previous = edit.getFullBlock(point);
+                if (previous.getNbtReference() != null
+                        || !terrainStateName(names, previous).equals(palette.get(expected)))
+                    throw new IllegalArgumentException("Terrain changed after the preview. Try the stroke again.");
+                if (!rules.destination().test(point))
+                    throw new IllegalArgumentException("Terrain stroke no longer matches the destination mask");
+                BaseBlock target = air;
+                boolean wasAir = previous.getBlockType().getMaterial().isAir();
+                if (replacement >= 0) {
+                    if (tool == TerrainTool.MELT || !wasAir
+                            || Math.abs(donor.x() - point.x()) > MAX_TERRAIN_DONOR_OFFSET
+                            || Math.abs(donor.y() - point.y()) > MAX_TERRAIN_DONOR_OFFSET
+                            || Math.abs(donor.z() - point.z()) > MAX_TERRAIN_DONOR_OFFSET)
+                        throw new IllegalArgumentException("Invalid terrain material source");
+                    if (face != null && !validExtension(donor, point, face))
+                        throw new IllegalArgumentException("Invalid Expand direction or depth");
+                    area.require(donor);
+                    if (regions != null && !regions.contains(donor))
+                        throw new IllegalArgumentException("Terrain material source is in a protected region");
+                    target = edit.getFullBlock(donor);
+                    if (target.getBlockType().getMaterial().isAir() || target.getNbtReference() != null
+                            || target.getBlockType().getMaterial().hasContainer() || !rules.source().test(donor)
+                            || !terrainStateName(names, target).equals(palette.get(replacement)))
+                        throw new IllegalArgumentException("Terrain material changed after the preview. Try the stroke again.");
+                    String blockType = target.getBlockType().id();
+                    if (allowed.add(blockType)) WorldBrushes.editMaterial(actor, world, blockType);
+                } else if (tool == TerrainTool.EXPAND || wasAir || !rules.source().test(point)) {
+                    throw new IllegalArgumentException("Terrain stroke no longer matches the source mask");
+                }
+                changes.add(new WorldEditHistory.Delta(point, previous, target));
+            }
+            return apply(actor, area, edit, changes, tool.label);
+        }
+    }
+
+    private static boolean validExtension(BlockVector3 donor, BlockVector3 target, Direction face) {
+        int x = target.x() - donor.x(), y = target.y() - donor.y(), z = target.z() - donor.z();
+        int length = x * face.getStepX() + y * face.getStepY() + z * face.getStepZ();
+        return length >= 1 && length <= 32
+                && x == length * face.getStepX() && y == length * face.getStepY() && z == length * face.getStepZ();
+    }
+
+    private static BlockVector3 terrainPosition(long packed) {
+        return BlockVector3.at(BlockPos.getX(packed), BlockPos.getY(packed), BlockPos.getZ(packed));
+    }
+
+    private static String terrainStateName(Map<BlockState, String> names, BaseBlock block) {
+        return names.computeIfAbsent(block.toImmutableState(), state -> BukkitAdapter.adapt(state).getAsString());
+    }
+
+    private JsonObject paintBiomes(BukkitPlayer actor, World world, Area area, BiomeType biome, long[] packed,
+                                   boolean vertical, WorldEditMasks masks) throws IOException {
+        try (EditSession edit = editSession(actor, world)) {
+            var rules = masks.bind(edit, edit);
+            var changes = new LinkedHashMap<BlockVector3, WorldEditHistory.BiomeDelta>();
+            int height = area.maxY() - area.minY();
+            if (vertical && (long) packed.length * (height / 4 + 1) > MAX_STROKE_SNAPSHOT)
+                throw new IllegalArgumentException("Biome brush batch is too large");
+            for (long point : packed) {
+                int x = BlockPos.getX(point) & ~3, z = BlockPos.getZ(point) & ~3;
+                int start = vertical ? (area.minY() + 3) & ~3 : BlockPos.getY(point) & ~3;
+                int end = vertical ? area.maxY() - 3 : start + 1;
+                for (int y = start; y < end; y += 4) {
+                    var cell = BlockVector3.at(x, y, z);
+                    if (!area.contains(cell) || !area.contains(cell.add(3, 3, 3)) || changes.containsKey(cell)) continue;
+                    if (!rules.source().test(cell) || !rules.destination().test(cell)) continue;
+                    var before = edit.getBiome(cell);
+                    if (!biome.equals(before)) changes.put(cell, new WorldEditHistory.BiomeDelta(cell, before, biome));
+                }
+            }
+            var deltas = List.copyOf(changes.values());
+            checkLimit(actor, deltas.size());
+            String token = history.sealBiomes(actor.getUniqueId(), area.worldId(), deltas);
+            applyBiomes(edit, area, deltas, false);
+            var result = new JsonObject();
+            result.addProperty("message", "Painted " + deltas.size() + " biome cell(s)");
+            result.addProperty("applied", deltas.size());
+            if (token != null) result.addProperty("history", token);
+            return result;
+        }
+    }
+
+    private static void applyBiomes(EditSession edit, Area area, List<WorldEditHistory.BiomeDelta> deltas, boolean undo) {
+        var regions = edit.getRegionExtent();
+        for (var delta : deltas) {
+            var cell = delta.position();
+            if (!area.insideWorld(cell) || !area.insideWorld(cell.add(3, 3, 3)))
+                throw new IllegalArgumentException("Biome edit intersects the world border or build height");
+            if (regions != null) {
+                for (int x = 0; x < 4; x++) {
+                    for (int y = 0; y < 4; y++) {
+                        for (int z = 0; z < 4; z++) {
+                            if (!regions.contains(cell.add(x, y, z)))
+                                throw new IllegalArgumentException("Biome edit intersects a protected region");
+                        }
+                    }
+                }
+            }
+            if (!edit.getBiome(cell).equals(undo ? delta.after() : delta.before()))
+                throw new IllegalArgumentException("The biome has changed since this edit");
+        }
+        var applied = new ArrayList<WorldEditHistory.BiomeDelta>();
+        try {
+            for (var delta : deltas) {
+                if (!edit.setBiome(delta.position(), undo ? delta.before() : delta.after()))
+                    throw new IllegalStateException("FAWE rejected the biome edit");
+                applied.add(delta);
+            }
+        } catch (RuntimeException error) {
+            for (var delta : applied.reversed()) edit.setBiome(delta.position(), undo ? delta.after() : delta.before());
+            throw error;
+        }
+    }
+
+    private JsonObject floodFill(BukkitPlayer actor, World world, Area area, BlockVector3 start, FloodBrush.Options options,
+                                 WorldEditMasks masks, String material) throws IOException {
+        area.require(start);
+        if (options.detectLeaks()) {
+            try (EditSession edit = editSession(actor, world)) {
+                var result = FloodBrush.find(edit, area, masks.bind(edit, edit).destination(), start, options);
+                var path = new JsonArray();
+                for (var point : result.path()) {
+                    var coordinates = new JsonArray(3);
+                    coordinates.add(point.x());
+                    coordinates.add(point.y());
+                    coordinates.add(point.z());
+                    path.add(coordinates);
+                }
+                var response = new JsonObject();
+                response.addProperty("message", path.size() > 0 ? "Found a leak to the edge of the editable area"
+                        : result.limitReached() ? "Leak search reached its block limit" : "The fill area is enclosed");
+                response.add("path", path);
+                return response;
+            }
+        }
+        var target = WorldBrushes.paintMaterial(actor, world, material);
+        return changed(actor, world, area, "Flood Fill", edit -> {
+            var rules = masks.bind(edit, edit);
+            var result = FloodBrush.find(edit, area, point -> rules.source().test(point) && rules.destination().test(point),
+                    start, options);
+            var changes = new LinkedHashMap<BlockVector3, BaseBlock>();
+            for (var point : result.points()) changes.put(point, target);
+            return changes;
+        });
+    }
+
+    private JsonObject paintClipboard(BukkitPlayer actor, World world, Area area, Clipboard pattern, long[] positions,
+                                      WorldEditMasks masks, boolean stamp, boolean surfaceOnly) throws IOException {
+        var size = pattern.getDimensions();
+        var min = pattern.getMinimumPoint();
+        if (stamp && (long) clipboardVolume(size) * positions.length > MAX_STROKE_SNAPSHOT)
+            throw new IllegalArgumentException("Clipboard stamp batch is too large");
+        return changed(actor, world, area, stamp ? "Stamp Clipboard" : "Tile Clipboard", edit -> {
+            var rules = masks.bind(edit, edit);
+            var changes = new LinkedHashMap<BlockVector3, BaseBlock>();
+            for (long packed : positions) {
+                var point = BlockVector3.at(BlockPos.getX(packed), BlockPos.getY(packed), BlockPos.getZ(packed));
+                if (!stamp) {
+                    var source = min.add(Math.floorMod(point.x(), size.x()), Math.floorMod(point.y(), size.y()),
+                            Math.floorMod(point.z(), size.z()));
+                    paintPatternBlock(edit, area, rules, changes, point, pattern.getFullBlock(source), surfaceOnly);
+                } else {
+                    for (BlockVector3 source : pattern.getRegion()) {
+                        var target = point.add(source.subtract(pattern.getOrigin()));
+                        paintPatternBlock(edit, area, rules, changes, target, pattern.getFullBlock(source), surfaceOnly);
+                    }
+                }
+            }
+            return changes;
+        });
+    }
+
+    private static void paintPatternBlock(Extent edit, Area area, WorldEditMasks.Bound masks,
+                                          Map<BlockVector3, BaseBlock> changes, BlockVector3 point,
+                                          BaseBlock pattern, boolean surfaceOnly) {
+        if (!area.contains(point) || pattern.getBlockType().getMaterial().isAir() || pattern.getNbtReference() != null) return;
+        var current = edit.getFullBlock(point);
+        if (current.getNbtReference() != null || current.getBlockType().getMaterial().isAir()
+                || !masks.source().test(point) || !masks.destination().test(point)) return;
+        if (!surfaceOnly || WorldBrushes.hasExposedFace(edit, area, point)) changes.put(point, pattern);
+    }
+
+    private record PaintPalette(List<String> materials, byte[] indices) {}
+
+    private static PaintPalette paintPalette(JsonObject json, String material, int points) {
+        if (!json.has("palette")) return new PaintPalette(List.of(material), null);
+        var values = json.getAsJsonArray("palette");
+        if (values.isEmpty() || values.size() > 16) throw new IllegalArgumentException("Invalid paint palette size");
+        var palette = new ArrayList<String>();
+        for (var value : values) palette.add(WorldBrushes.material(value.getAsString()));
+        String encoded = json.get("paletteIndices").getAsString();
+        if (encoded.length() > 4 * ((points + 2) / 3)) throw new IllegalArgumentException("Invalid paint palette indices");
+        byte[] indices = Base64.getDecoder().decode(encoded);
+        if (indices.length != points) throw new IllegalArgumentException("Paint palette does not match the stroke");
+        for (byte index : indices) {
+            if (index < 0 || index >= palette.size()) throw new IllegalArgumentException("Invalid paint palette index");
+        }
+        return new PaintPalette(palette, indices);
+    }
+
+    private JsonObject paint(BukkitPlayer actor, World world, Area area, long[] positions, PaintPalette palette,
+                             WorldEditMasks masks, boolean freehand, boolean copyProperties) throws IOException {
+        var paints = new ArrayList<BaseBlock>();
+        var matchedStates = new ArrayList<Map<com.sk89q.worldedit.world.block.BlockState, BaseBlock>>();
+        for (String material : palette.materials()) {
+            paints.add(freehand ? WorldBrushes.editMaterial(actor, world, material) : WorldBrushes.paintMaterial(actor, world, material));
+            matchedStates.add(new HashMap<>());
+        }
         try (EditSession edit = editSession(actor, world)) {
             var regions = edit.getRegionExtent();
             var changes = new ArrayList<WorldEditHistory.Delta>(positions.length);
             var rules = masks.bind(edit, edit);
             int skipped = 0;
-            for (long packed : positions) {
+            for (int i = 0; i < positions.length; i++) {
+                long packed = positions[i];
+                int index = palette.indices() == null ? 0 : palette.indices()[i];
+                BaseBlock paint = paints.get(index);
+                boolean affectsAir = freehand && !paint.getBlockType().getMaterial().isAir();
                 BlockVector3 point = BlockVector3.at(BlockPos.getX(packed), BlockPos.getY(packed), BlockPos.getZ(packed));
                 if (!area.contains(point) || (regions != null && !regions.contains(point))) {
                     skipped++;
@@ -730,14 +1061,41 @@ final class FaweWorldEditor {
                 }
                 if (!rules.source().test(point) || !rules.destination().test(point)) continue;
                 var previous = edit.getFullBlock(point);
-                if (previous.getNbtReference() != null || previous.equals(paint)
-                        || previous.getBlockType().getMaterial().isAir()) continue;
-                changes.add(new WorldEditHistory.Delta(point, previous, paint));
+                if (previous.getNbtReference() != null || (!affectsAir && previous.getBlockType().getMaterial().isAir())) continue;
+                var target = copyProperties
+                        ? matchedStates.get(index).computeIfAbsent(previous.toImmutableState(), source -> copyPaintProperties(paint, source))
+                        : paint;
+                if (!WorldEditHistory.matches(previous, target))
+                    changes.add(new WorldEditHistory.Delta(point, previous, target));
             }
-            var result = apply(actor, area, edit, changes, "Paint");
+            var result = apply(actor, area, edit, changes, freehand ? "Freehand Draw" : "Paint");
             result.addProperty("skipped", skipped);
             return result;
         }
+    }
+
+    private static BaseBlock copyPaintProperties(BaseBlock paint, com.sk89q.worldedit.world.block.BlockState source) {
+        if (!(BukkitAdapter.adapt(paint.toImmutableState()) instanceof CraftBlockData targetData)
+                || !(BukkitAdapter.adapt(source) instanceof CraftBlockData sourceData)) return paint;
+        var original = targetData.getState();
+        var target = original;
+        var sourceState = sourceData.getState();
+        for (var property : sourceState.getProperties()) {
+            var key = original.getBlock().getStateDefinition().getProperty(property.getName());
+            if (key != null) target = copyPaintProperty(target, key, propertyValue(sourceState, property));
+        }
+        return target == original ? paint : BukkitAdapter.adapt(CraftBlockData.fromData(target)).toBaseBlock(paint.getNbtReference());
+    }
+
+    private static <T extends Comparable<T>> String propertyValue(net.minecraft.world.level.block.state.BlockState state,
+                                                                   net.minecraft.world.level.block.state.properties.Property<T> property) {
+        return property.getName(state.getValue(property));
+    }
+
+    private static <T extends Comparable<T>> net.minecraft.world.level.block.state.BlockState copyPaintProperty(
+            net.minecraft.world.level.block.state.BlockState state, net.minecraft.world.level.block.state.properties.Property<T> property,
+            String value) {
+        return property.getValue(value).map(parsed -> state.setValue(property, parsed)).orElse(state);
     }
 
     private JsonObject changed(BukkitPlayer actor, World world, Area area, String action, EditPlan plan) throws IOException {
@@ -828,7 +1186,18 @@ final class FaweWorldEditor {
     }
 
     private JsonObject replay(BukkitPlayer actor, World world, Area area, String token, boolean undo) throws IOException {
-        var deltas = history.open(actor, world, area.worldId(), token);
+        var changes = history.open(actor, world, area.worldId(), token);
+        if (!changes.biomes().isEmpty()) {
+            var biomes = changes.biomes();
+            checkLimit(actor, biomes.size());
+            try (EditSession edit = editSession(actor, world)) {
+                applyBiomes(edit, area, biomes, undo);
+            }
+            var result = new JsonObject();
+            result.addProperty("message", (undo ? "Undid " : "Redid ") + biomes.size() + " biome cell(s)");
+            return result;
+        }
+        var deltas = changes.blocks();
         checkLimit(actor, deltas.size());
         checkHistoryNbt(actor, deltas);
         try (EditSession edit = editSession(actor, world)) {
