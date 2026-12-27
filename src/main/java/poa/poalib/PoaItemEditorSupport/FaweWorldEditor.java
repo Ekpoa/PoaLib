@@ -1,5 +1,6 @@
 package poa.poalib.PoaItemEditorSupport;
 
+import com.fastasyncworldedit.core.configuration.Settings;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -53,6 +54,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.zip.DeflaterOutputStream;
 import java.util.zip.InflaterInputStream;
@@ -85,6 +87,7 @@ final class FaweWorldEditor {
     private final Plugin fawe;
     private final WorldEditHistory history;
     private final Map<UUID, State> players = new ConcurrentHashMap<>();
+    private final Map<UUID, ServerSchematics.Browser> schematicBrowsers = new ConcurrentHashMap<>();
 
     FaweWorldEditor(Plugin fawe, Path folder) {
         this.fawe = fawe;
@@ -137,6 +140,7 @@ final class FaweWorldEditor {
     }
 
     void forget(UUID id) {
+        schematicBrowsers.remove(id);
         State state = players.remove(id);
         if (state != null) {
             state.active = false;
@@ -146,6 +150,7 @@ final class FaweWorldEditor {
 
     void clear() {
         players.keySet().forEach(this::forget);
+        schematicBrowsers.clear();
     }
 
     private record Bounds(BlockVector3 min, BlockVector3 max) {
@@ -218,12 +223,38 @@ final class FaweWorldEditor {
                 yield player -> work(player, (state, actor, world, area) ->
                         ghostSection(clipboard(state, id), id, offset, turns, flip));
             }
+            case "list_server_schems" -> {
+                UUID folder = json.has("id") ? UUID.fromString(json.get("id").getAsString()) : null;
+                yield serverSchematicRequest(player -> {
+                    Path root = schematicRoot(player);
+                    var browser = schematicBrowsers.computeIfAbsent(player.getUniqueId(), id -> new ServerSchematics.Browser());
+                    return () -> browser.list(root, folder);
+                });
+            }
+            case "open_server_schem" -> {
+                UUID entry = UUID.fromString(json.get("id").getAsString());
+                boolean retain = json.has("retain") && json.get("retain").getAsBoolean();
+                yield serverSchematicRequest(player -> {
+                    Path root = schematicRoot(player);
+                    var browser = schematicBrowsers.computeIfAbsent(player.getUniqueId(), id -> new ServerSchematics.Browser());
+                    return work(player, (state, actor, world, area) -> {
+                        byte[] data = browser.download(root, entry, MAX_SCHEMATIC_BYTES);
+                        if (data.length == 0 || data.length > MAX_SCHEMATIC_BYTES)
+                            throw new IOException("Server schematic must be between 1 byte and 8 MiB");
+                        String encoded = Base64.getEncoder().encodeToString(data);
+                        var result = new JsonObject();
+                        result.add("preview", load(state, data, retain, false));
+                        result.addProperty("data", encoded);
+                        return result;
+                    });
+                });
+            }
             case "load_local" -> {
                 byte[] data = schematicBytes(json.get("data").getAsString());
                 boolean retain = json.has("retain") && json.get("retain").getAsBoolean();
                 yield player -> {
                     require(player, "worldedit.schematic.load");
-                    return work(player, (state, actor, world, area) -> load(state, data, retain));
+                    return work(player, (state, actor, world, area) -> load(state, data, retain, true));
                 };
             }
             case "discard_preview" -> {
@@ -389,6 +420,37 @@ final class FaweWorldEditor {
             }
             default -> throw new IllegalArgumentException("Unknown world editor action");
         };
+    }
+
+    boolean serverSchematicsAllowed(Player player) {
+        return available() && player.hasPermission(ServerSchematics.PERMISSION)
+                && player.hasPermission("worldedit.schematic.load");
+    }
+
+    private EditorRequests.Prepared serverSchematicRequest(EditorRequests.Prepared request) {
+        return new EditorRequests.Prepared() {
+            @Override
+            public Supplier<JsonElement> execute(Player player) {
+                if (!serverSchematicsAllowed(player))
+                    throw new IllegalArgumentException("Server schematic download permission required");
+                return request.execute(player);
+            }
+
+            @Override
+            public Predicate<Player> replyPermission() {
+                return FaweWorldEditor.this::serverSchematicsAllowed;
+            }
+
+            @Override
+            public int framesPerTick() {
+                return 2;
+            }
+        };
+    }
+
+    private static Path schematicRoot(Player player) {
+        Path root = WorldEdit.getInstance().getSchematicsFolderPath().toAbsolutePath().normalize();
+        return Settings.settings().PATHS.PER_PLAYER_SCHEMATICS ? root.resolve(player.getUniqueId().toString()) : root;
     }
 
     private Supplier<JsonElement> work(Player player, Operation operation) {
@@ -606,7 +668,7 @@ final class FaweWorldEditor {
         return new JsonPrimitive(Base64.getEncoder().encodeToString(output.toByteArray()));
     }
 
-    private static JsonElement load(State state, byte[] data, boolean retain) throws IOException {
+    private static JsonElement load(State state, byte[] data, boolean retain, boolean detailedPreview) throws IOException {
         // Validate the expanded NBT and dimensions before passing an uploaded file to FAWE.
         var root = NbtIo.readCompressed(new ByteArrayInputStream(data), NbtAccounter.create(MAX_SCHEMATIC_NBT));
         var schematic = root.getCompound("Schematic").orElse(root);
@@ -633,7 +695,8 @@ final class FaweWorldEditor {
                 return Clipboard.create(new CuboidRegion(null, BlockVector3.ZERO, size.subtract(BlockVector3.ONE), false), id);
             });
             try {
-                JsonObject result = preview(clipboard, id);
+                JsonObject result = detailedPreview ? preview(clipboard, id) : previewHeader(id, dimensions);
+                if (!detailedPreview) result.addProperty("outlineOnly", true);
                 if (retain) state.retained.put(id, new RetainedClipboard(clipboard, true));
                 else state.replace(clipboard, id, null, true);
                 return result;

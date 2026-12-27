@@ -20,6 +20,9 @@ commands:
     usage: /reloadpoalib
     permission: poa.reloadpoalib
 permissions:
+  poa.schematics.download:
+    description: Allows read-only browsing and downloads of server schematics through PoaItemEditMod.
+    default: false
   poa.reloadpoalib:
     description: Allows reloading the PoaWurstSupport and PoaItemEditorSupport UUID lists.
     default: op

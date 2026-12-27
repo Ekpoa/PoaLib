@@ -14,6 +14,7 @@ import poa.poalib.PoaLib;
 
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** UUID/Creative-gated request transport. All session and Bukkit state is main-thread owned. */
@@ -58,6 +59,8 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         final long expires = System.currentTimeMillis() + LargeMessage.TIMEOUT_MS;
         LargeMessage.Incoming incoming;
         LargeMessage.Outgoing outgoing;
+        Predicate<Player> replyPermission;
+        int framesPerTick = LargeMessage.FRAMES_PER_TICK;
         boolean processing;
         volatile boolean retired;
 
@@ -198,6 +201,8 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
             return;
         }
         try {
+            session.replyPermission = request.replyPermission();
+            session.framesPerTick = request.framesPerTick();
             // Capture Bukkit state on this thread. FAWE operations run in the result worker.
             Supplier<com.google.gson.JsonElement> result = request.execute(session.player);
             workers.execute(() -> {
@@ -240,12 +245,16 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
                 && System.currentTimeMillis() <= session.expires;
     }
 
+    private boolean authorized(Session session) {
+        return allowed(session.player) && (session.replyPermission == null || session.replyPermission.test(session.player));
+    }
+
     private void reply(Session session, byte[] response) {
         if (!current(session)) {
             forgetFinished(session);
             return;
         }
-        if (!allowed(session.player)) {
+        if (!authorized(session)) {
             session.processing = false;
             retire(session.player.getUniqueId());
             smallError(session.player, session.request, "Authorization revoked");
@@ -282,7 +291,7 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
         var iterator = sessions.entrySet().iterator();
         while (iterator.hasNext()) {
             Session session = iterator.next().getValue();
-            if (!current(session) || !allowed(session.player)) {
+            if (!current(session) || !authorized(session)) {
                 iterator.remove();
                 retainWorker(session);
                 if (session.player.isOnline()) smallError(session.player, session.request, "Editor request expired or authorization changed");
@@ -290,7 +299,7 @@ public final class PoaItemEditorSupport implements PluginMessageListener, Listen
             }
             if (session.outgoing == null) continue;
             try {
-                for (int i = 0; i < LargeMessage.FRAMES_PER_TICK && !session.outgoing.done(); i++)
+                for (int i = 0; i < session.framesPerTick && !session.outgoing.done(); i++)
                     session.player.sendPluginMessage(plugin, LargeMessage.RESPONSE, session.outgoing.next());
                 if (session.outgoing.done()) iterator.remove();
             } catch (RuntimeException error) {

@@ -9,6 +9,7 @@ import org.bukkit.craftbukkit.entity.CraftPlayer;
 import org.bukkit.entity.Player;
 
 import java.util.*;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Parse detached requests off-thread, then perform world access only on the server thread. */
@@ -16,6 +17,10 @@ final class EditorRequests {
     @FunctionalInterface
     interface Prepared {
         Supplier<JsonElement> execute(Player player);
+
+        default Predicate<Player> replyPermission() { return null; }
+
+        default int framesPerTick() { return LargeMessage.FRAMES_PER_TICK; }
     }
 
     static Prepared prepare(JsonObject json, FaweWorldEditor worldEditor) {
@@ -43,6 +48,7 @@ final class EditorRequests {
                     result.addProperty("worldEditModelPreviews", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditBoxRotation", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditMultiPlace", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditServerSchematics", worldEditor != null && worldEditor.serverSchematicsAllowed(player));
                     result.addProperty("worldEditBrushOptions", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditTerrainBrushPlans", worldEditor != null && worldEditor.available());
                     return result;
