@@ -1,6 +1,8 @@
 package poa.poalib.PoaItemEditorSupport;
 
 import com.fastasyncworldedit.core.configuration.Settings;
+import com.fastasyncworldedit.core.extent.clipboard.WorldCopyClipboard;
+import com.fastasyncworldedit.core.util.TaskManager;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
@@ -11,18 +13,24 @@ import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.WorldEditException;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
 import com.sk89q.worldedit.bukkit.BukkitPlayer;
+import com.sk89q.worldedit.entity.BaseEntity;
+import com.sk89q.worldedit.entity.Entity;
 import com.sk89q.worldedit.extent.AbstractDelegateExtent;
 import com.sk89q.worldedit.extent.Extent;
 import com.sk89q.worldedit.extent.clipboard.BlockArrayClipboard;
 import com.sk89q.worldedit.extent.clipboard.Clipboard;
 import com.sk89q.worldedit.extent.clipboard.io.BuiltInClipboardFormat;
 import com.sk89q.worldedit.extent.transform.BlockTransformExtent;
+import com.sk89q.worldedit.function.entity.ExtentEntityCopy;
 import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldedit.math.Vector3;
 import com.sk89q.worldedit.math.transform.AffineTransform;
 import com.sk89q.worldedit.regions.CuboidRegion;
+import com.sk89q.worldedit.util.Location;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.biome.BiomeType;
 import com.sk89q.worldedit.world.biome.BiomeTypes;
+import com.sk89q.worldedit.world.entity.EntityTypes;
 import com.sk89q.worldedit.world.block.BaseBlock;
 import com.sk89q.worldedit.world.block.BlockState;
 import com.sk89q.worldedit.world.block.BlockTypes;
@@ -207,12 +215,13 @@ final class FaweWorldEditor {
                 Bounds selection = Bounds.between(position(json.get("first")), position(json.get("second")));
                 boolean move = action.equals("move_preview");
                 boolean retain = !move && json.has("retain") && json.get("retain").getAsBoolean();
+                boolean entities = !move && json.has("entities") && json.get("entities").getAsBoolean();
                 yield player -> {
                     require(player, COPY);
                     if (move) require(player, "worldedit.clipboard.cut");
                     return work(player, (state, actor, world, area) -> {
                         area.require(selection);
-                        return capture(state, actor, world, selection, move, retain);
+                        return capture(state, actor, world, selection, move, retain, entities);
                     });
                 };
             }
@@ -284,15 +293,18 @@ final class FaweWorldEditor {
             }
             case "save_local" -> {
                 UUID clipboardId = clipboardId(json);
+                boolean entities = !json.has("entities") || json.get("entities").getAsBoolean();
                 yield player -> {
                     require(player, "worldedit.schematic.save");
-                    return work(player, (state, actor, world, area) -> save(state, clipboardId));
+                    return work(player, (state, actor, world, area) -> save(state, clipboardId, entities));
                 };
             }
             case "paste", "move" -> {
                 BlockVector3 target = position(json.get("target"));
                 boolean move = action.equals("move");
                 boolean includeAir = json.get("air").getAsBoolean();
+                boolean replaceBlocks = move || !json.has("replaceBlocks") || json.get("replaceBlocks").getAsBoolean();
+                boolean entities = !move && json.has("entities") && json.get("entities").getAsBoolean();
                 boolean consume = json.has("consume") && json.get("consume").getAsBoolean();
                 boolean flip = json.has("flip") && json.get("flip").getAsBoolean();
                 var masks = WorldEditMasks.read(json);
@@ -309,7 +321,7 @@ final class FaweWorldEditor {
                     boolean pasteImportedNbt = player.hasPermission("worldedit.setnbt");
                     return work(player, (state, actor, world, area) ->
                             place(state, actor, world, area, clipboardId, target, move, includeAir, pasteImportedNbt,
-                                    turns, flip, orientation, masks, consume));
+                                    replaceBlocks, entities, turns, flip, orientation, masks, consume));
                 };
             }
             case "fill_box", "replace_box", "analyze_box" -> {
@@ -530,8 +542,8 @@ final class FaweWorldEditor {
         return UUID.fromString(json.get("clipboard").getAsString());
     }
 
-    private static JsonElement capture(State state, BukkitPlayer actor, World world, Bounds box, boolean move, boolean retain)
-            throws WorldEditException, IOException {
+    private static JsonElement capture(State state, BukkitPlayer actor, World world, Bounds box, boolean move,
+                                       boolean retain, boolean entities) throws WorldEditException, IOException {
         clipboardVolume(box.dimensions());
         var selection = new CuboidRegion(world, box.min(), box.max());
         var clipboard = new BlockArrayClipboard(selection);
@@ -539,6 +551,22 @@ final class FaweWorldEditor {
         try {
             try (var edit = editSession(actor, world)) {
                 for (BlockVector3 point : selection) clipboard.setBlock(point, edit.getFullBlock(point));
+            }
+            if (entities) {
+                int entityLimit = actor.getLimit().MAX_ENTITIES.get();
+                TaskManager.taskManager().sync(() -> {
+                    int count = 0;
+                    for (Entity entity : world.getEntities(selection)) {
+                        BaseEntity snapshot = entity.getState();
+                        if (snapshot == null || snapshot.getType() == EntityTypes.PLAYER) continue;
+                        if (entityLimit >= 0 && ++count > entityLimit)
+                            throw new IllegalArgumentException("Selection exceeds your FAWE entity limit");
+                        var location = entity.getLocation();
+                        clipboard.createEntity(new Location(clipboard, location.toVector(),
+                                location.getYaw(), location.getPitch()), snapshot);
+                    }
+                    return null;
+                });
             }
             UUID id = UUID.randomUUID();
             JsonObject preview = preview(clipboard, id);
@@ -684,8 +712,14 @@ final class FaweWorldEditor {
         return data;
     }
 
-    private static JsonElement save(State state, UUID id) throws IOException {
+    private static JsonElement save(State state, UUID id, boolean entities) throws IOException {
         Clipboard clipboard = clipboard(state, id);
+        if (!entities && !clipboard.getEntities().isEmpty()) {
+            clipboard.flush();
+            var blocks = WorldCopyClipboard.of(clipboard, clipboard.getRegion(), false, clipboard.hasBiomes());
+            blocks.setOrigin(clipboard.getOrigin());
+            clipboard = blocks;
+        }
         var output = new ByteArrayOutputStream();
         var bounded = new OutputStream() {
             @Override
@@ -718,7 +752,9 @@ final class FaweWorldEditor {
         var format = switch (version) {
             case 1 -> BuiltInClipboardFormat.SPONGE_V1_SCHEMATIC;
             case 2 -> BuiltInClipboardFormat.FAST_V2;
-            case 3 -> BuiltInClipboardFormat.FAST_V3;
+            // The Sponge reader preserves entity Rotation and the world-space clipboard origin.
+            case 3 -> schematic.getListOrEmpty("Entities").isEmpty()
+                    ? BuiltInClipboardFormat.FAST_V3 : BuiltInClipboardFormat.SPONGE_V3_SCHEMATIC;
             default -> throw new IOException("Unsupported Sponge schematic version");
         };
         var dimensions = BlockVector3.at(schematic.getIntOr("Width", 0) & 0xFFFF,
@@ -754,8 +790,9 @@ final class FaweWorldEditor {
     }
 
     private JsonElement place(State state, BukkitPlayer actor, World world, Area area, UUID id, BlockVector3 target,
-                                     boolean move, boolean includeAir, boolean pasteImportedNbt, int turns,
-                                     boolean flip, BoxOrientation orientation, WorldEditMasks masks, boolean consume) throws IOException {
+                             boolean move, boolean includeAir, boolean pasteImportedNbt, boolean replaceBlocks,
+                             boolean pasteEntities, int turns, boolean flip, BoxOrientation orientation,
+                             WorldEditMasks masks, boolean consume) throws IOException, WorldEditException {
         Clipboard clipboard = clipboard(state, id);
         var retained = state.retained.get(id);
         boolean imported = retained == null ? state.imported : retained.imported();
@@ -781,7 +818,7 @@ final class FaweWorldEditor {
         String action = move ? "Move" : "Paste";
         var transform = new AffineTransform().rotateY(-90.0 * turns);
         var mirror = new AffineTransform().scale(-1, 1, 1);
-        JsonObject result = changed(actor, world, area, action, edit -> {
+        EditPlan plan = edit -> {
             var rules = masks.bind(move ? edit : clipboard, edit);
             var strippedNbt = move ? actor.getLimit().STRIP_NBT : null;
             Map<BlockVector3, BaseBlock> changes = new LinkedHashMap<>();
@@ -789,8 +826,6 @@ final class FaweWorldEditor {
             List<BlockVector3> clear = new ArrayList<>();
             for (BlockVector3 point : clipboard.getRegion()) {
                 BaseBlock block = clipboard.getFullBlock(point);
-                if (imported && !pasteImportedNbt && block.getNbtReference() != null)
-                    throw new IllegalArgumentException("Pasting imported block entity data requires worldedit.setnbt");
                 BlockVector3 offset = point.subtract(min);
                 boolean air = block.getBlockType().getMaterial().isAir();
                 if (move) {
@@ -818,6 +853,9 @@ final class FaweWorldEditor {
                     BlockVector3 destination = target.add(rotated);
                     BlockVector3 sourcePoint = move ? source.add(offset) : point;
                     if (!rules.source().test(sourcePoint) || !rules.destination().test(destination)) continue;
+                    if (!replaceBlocks && !edit.getBlock(destination).getBlockType().getMaterial().isAir()) continue;
+                    if (imported && !pasteImportedNbt && block.getNbtReference() != null)
+                        throw new IllegalArgumentException("Pasting imported block entity data requires worldedit.setnbt");
                     BaseBlock oriented;
                     if (orientation == null) {
                         oriented = turns == 0 ? block : BlockTransformExtent.transform(block, transform);
@@ -841,10 +879,88 @@ final class FaweWorldEditor {
                 for (BlockVector3 point : clear) changes.putIfAbsent(point, air);
             }
             return changes;
-        });
+        };
+        JsonObject result;
+        try (EditSession edit = editSession(actor, world)) {
+            var entities = pasteEntities
+                    ? planEntities(clipboard, edit, area, masks, target, span,
+                            entityTransform(orientation, flip ? mirror.concatenate(transform) : transform),
+                            !imported || pasteImportedNbt)
+                    : List.<EntityPlacement>of();
+            result = changed(actor, area, edit, action, plan, null);
+            if (result.get("complete").getAsBoolean() && !entities.isEmpty()) {
+                edit.flushQueue();
+                int applied = 0;
+                for (var entity : entities) {
+                    if (edit.createEntity(entity.location(), entity.state()) != null) applied++;
+                }
+                String message = result.get("message").getAsString() + ", " + applied + " entity(s)";
+                if (applied < entities.size()) message += " (" + (entities.size() - applied) + " rejected by FAWE)";
+                result.addProperty("message", message);
+            }
+        }
         if (move) state.source = null;
         if (consume && result.get("complete").getAsBoolean()) state.release(id);
         return result;
+    }
+
+    private record EntityPlacement(Location location, BaseEntity state) {}
+
+    private static AffineTransform entityTransform(BoxOrientation orientation, AffineTransform horizontal) {
+        if (orientation == null) return horizontal;
+        double[] matrix = new double[9];
+        int[] axes = {orientation.x(), orientation.y(), orientation.z()};
+        for (int row = 0; row < axes.length; row++) {
+            int axis = axes[row];
+            matrix[row * 3 + Math.abs(axis) - 1] = Integer.signum(axis);
+        }
+        return new AffineTransform(matrix);
+    }
+
+    private static List<EntityPlacement> planEntities(Clipboard clipboard, EditSession edit, Area area,
+                                                       WorldEditMasks masks, BlockVector3 target, BlockVector3 span,
+                                                       AffineTransform transform, boolean allowNbt)
+            throws WorldEditException {
+        var sourceEntities = clipboard.getEntities();
+        if (sourceEntities.isEmpty()) return List.of();
+        if (!allowNbt) throw new IllegalArgumentException("Pasting imported entities requires worldedit.setnbt");
+
+        var placements = new ArrayList<EntityPlacement>();
+        var selection = clipboard.getRegion();
+        var rules = masks.bind(clipboard, edit);
+        var protectedRegions = edit.getRegionExtent();
+        // Use FAWE's entity and hanging NBT transforms, then validate the resulting locations before editing.
+        var destination = new AbstractDelegateExtent(edit) {
+            @Override
+            public Entity createEntity(Location location, BaseEntity state) {
+                Vector3 point = location.toVector();
+                if (!Double.isFinite(point.x()) || !Double.isFinite(point.y()) || !Double.isFinite(point.z()))
+                    throw new IllegalArgumentException("Clipboard contains an invalid entity position");
+                var block = point.toBlockPoint();
+                area.require(block);
+                if (!rules.destination().test(block)) return null;
+                if (protectedRegions != null && !protectedRegions.contains(block))
+                    throw new IllegalArgumentException("Entity paste intersects a protected region");
+                placements.add(new EntityPlacement(new Location(edit, point, location.getYaw(), location.getPitch()), state));
+                return null;
+            }
+        };
+        Vector3 transformedSpan = transform.apply(span.toVector3());
+        Vector3 anchor = target.toVector3().add(
+                Math.max(0, -Math.round(transformedSpan.x())),
+                Math.max(0, -Math.round(transformedSpan.y())),
+                Math.max(0, -Math.round(transformedSpan.z())));
+        var copy = new ExtentEntityCopy(clipboard, selection.getMinimumPoint().toVector3(), destination, anchor, transform);
+        for (Entity entity : sourceEntities) {
+            var point = entity.getLocation().toVector().toBlockPoint();
+            if (selection.contains(point) && rules.source().test(point)) copy.apply(entity);
+        }
+        int entityLimit = edit.getLimit().MAX_ENTITIES.get();
+        long changeLimit = edit.getLimit().MAX_CHANGES.get();
+        if ((entityLimit >= 0 && placements.size() > entityLimit)
+                || (changeLimit >= 0 && placements.size() > changeLimit))
+            throw new IllegalArgumentException("Paste exceeds your FAWE entity limit");
+        return placements;
     }
 
     private JsonObject analyze(BukkitPlayer actor, World world, Bounds selection, WorldEditMasks masks) {
@@ -1214,20 +1330,25 @@ final class FaweWorldEditor {
     private JsonObject changed(BukkitPlayer actor, World world, Area area, String action, EditPlan plan,
                                Map<BlockVector3, BaseBlock> original) throws IOException {
         try (EditSession edit = editSession(actor, world)) {
-            var changes = new ArrayList<WorldEditHistory.Delta>();
-            var regions = edit.getRegionExtent();
-            for (var entry : plan.build(edit).entrySet()) {
-                BlockVector3 point = entry.getKey();
-                area.require(point);
-                if (regions != null && !regions.contains(point))
-                    throw new IllegalArgumentException("Edit intersects a protected region");
-                var before = edit.getFullBlock(point);
-                if (original != null && original.size() < MAX_STROKE_SNAPSHOT) original.putIfAbsent(point, before);
-                if (!WorldEditHistory.matches(before, entry.getValue()))
-                    changes.add(new WorldEditHistory.Delta(point, before, entry.getValue()));
-            }
-            return apply(actor, area, edit, changes, action);
+            return changed(actor, area, edit, action, plan, original);
         }
+    }
+
+    private JsonObject changed(BukkitPlayer actor, Area area, EditSession edit, String action, EditPlan plan,
+                               Map<BlockVector3, BaseBlock> original) throws IOException {
+        var changes = new ArrayList<WorldEditHistory.Delta>();
+        var regions = edit.getRegionExtent();
+        for (var entry : plan.build(edit).entrySet()) {
+            BlockVector3 point = entry.getKey();
+            area.require(point);
+            if (regions != null && !regions.contains(point))
+                throw new IllegalArgumentException("Edit intersects a protected region");
+            var before = edit.getFullBlock(point);
+            if (original != null && original.size() < MAX_STROKE_SNAPSHOT) original.putIfAbsent(point, before);
+            if (!WorldEditHistory.matches(before, entry.getValue()))
+                changes.add(new WorldEditHistory.Delta(point, before, entry.getValue()));
+        }
+        return apply(actor, area, edit, changes, action);
     }
 
     private JsonObject brush(State state, BukkitPlayer actor, World world, Area area, WorldBrushes.Stroke brush,
