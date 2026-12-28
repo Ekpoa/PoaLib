@@ -30,8 +30,9 @@ final class ServerSchematics {
     private static final int MAX_DEPTH = 32;
     private static final long LIST_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
     private static final long DOWNLOAD_INTERVAL = TimeUnit.SECONDS.toNanos(2);
+    private static final long THUMBNAIL_INTERVAL = TimeUnit.MILLISECONDS.toNanos(200);
 
-    private record Target(Path path, boolean directory) {}
+    private record Target(Path path, boolean directory, String revision) {}
 
     @FunctionalInterface
     private interface DirectoryWork<T> {
@@ -43,6 +44,7 @@ final class ServerSchematics {
         private Map<UUID, Target> targets = Map.of();
         private long lastList = System.nanoTime() - LIST_INTERVAL;
         private long lastDownload = System.nanoTime() - DOWNLOAD_INTERVAL;
+        private long lastThumbnail = System.nanoTime() - THUMBNAIL_INTERVAL;
 
         synchronized JsonObject list(Path root, UUID folder) {
             long now = System.nanoTime();
@@ -75,8 +77,9 @@ final class ServerSchematics {
                 }
                 Path child = relative.resolve(name);
                 if (attributes.isDirectory() && child.getNameCount() <= MAX_DEPTH)
-                    items.add(new Target(child, true));
-                else if (attributes.isRegularFile() && isSchematic(name)) items.add(new Target(child, false));
+                    items.add(new Target(child, true, null));
+                else if (attributes.isRegularFile() && isSchematic(name))
+                    items.add(new Target(child, false, revision(attributes)));
             }
             items.sort(Comparator.comparing(Target::directory).reversed()
                     .thenComparing(item -> item.path().getFileName().toString(), String.CASE_INSENSITIVE_ORDER));
@@ -89,6 +92,7 @@ final class ServerSchematics {
                 value.addProperty("id", add(updated, item));
                 value.addProperty("name", item.path().getFileName().toString());
                 value.addProperty("folder", item.directory());
+                if (item.revision() != null) value.addProperty("thumbnailRevision", item.revision());
                 entries.add(value);
             }
             var ancestors = new ArrayList<Path>();
@@ -100,7 +104,7 @@ final class ServerSchematics {
             breadcrumbs.add(base);
             for (Path ancestor : ancestors.reversed()) {
                 var item = new JsonObject();
-                item.addProperty("id", add(updated, new Target(ancestor, true)));
+                item.addProperty("id", add(updated, new Target(ancestor, true, null)));
                 item.addProperty("name", ancestor.getFileName().toString());
                 breadcrumbs.add(item);
             }
@@ -117,7 +121,19 @@ final class ServerSchematics {
             if (now - lastDownload < DOWNLOAD_INTERVAL)
                 throw new IllegalStateException("Wait before opening another server schematic");
             lastDownload = now;
-            Path file = target(root, id, false).path();
+            return read(root, target(root, id, false), maxBytes, false);
+        }
+
+        synchronized byte[] thumbnail(Path root, UUID id, int maxBytes) throws IOException {
+            long now = System.nanoTime();
+            if (now - lastThumbnail < THUMBNAIL_INTERVAL)
+                throw new IllegalStateException("Wait before reading another server schematic preview");
+            lastThumbnail = now;
+            return read(root, target(root, id, false), maxBytes, true);
+        }
+
+        private byte[] read(Path root, Target target, int maxBytes, boolean checkRevision) throws IOException {
+            Path file = target.path();
             Path name = file.getFileName();
             Path parent = file.getParent();
             try {
@@ -125,10 +141,14 @@ final class ServerSchematics {
                     var attributes = attributes(directory, name);
                     if (!attributes.isRegularFile() || !isSchematic(name)) throw new IOException();
                     if (attributes.size() < 1 || attributes.size() > maxBytes) return new byte[0];
+                    if (checkRevision && !target.revision().equals(revision(attributes))) return new byte[0];
+                    byte[] data;
                     try (var channel = directory.newByteChannel(name, Set.of(StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS));
                          var input = Channels.newInputStream(channel)) {
-                        return input.readNBytes(maxBytes + 1);
+                        data = input.readNBytes(maxBytes + 1);
                     }
+                    if (checkRevision && !target.revision().equals(revision(attributes(directory, name)))) return new byte[0];
+                    return data;
                 });
             } catch (IOException | SecurityException error) {
                 throw new IOException("The schematic is unavailable or cannot be opened securely");
@@ -141,6 +161,11 @@ final class ServerSchematics {
                 throw new IllegalArgumentException("This server listing expired; reopen the folder");
             return entry;
         }
+    }
+
+    private static String revision(BasicFileAttributes attributes) {
+        var modified = attributes.lastModifiedTime().toInstant();
+        return attributes.size() + "_" + modified.getEpochSecond() + "_" + modified.getNano();
     }
 
     private static String add(Map<UUID, Target> targets, Target entry) {

@@ -3,6 +3,7 @@ package poa.poalib.PoaItemEditorSupport;
 import com.fastasyncworldedit.core.configuration.Settings;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
+import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import com.sk89q.worldedit.EditSession;
@@ -63,6 +64,7 @@ import java.util.zip.InflaterInputStream;
 final class FaweWorldEditor {
     private static final int MAX_SELECTION_VOLUME = 131_072;
     private static final int MAX_DETAILED_PREVIEW_VOLUME = 131_072;
+    private static final int THUMBNAIL_EDGE = 32;
     private static final int GHOST_SECTION_SIZE = 32;
     private static final int MAX_PAINT_BATCH = 32_768;
     private static final int MAX_STROKE_SNAPSHOT = 262_144;
@@ -247,6 +249,22 @@ final class FaweWorldEditor {
                         result.addProperty("data", encoded);
                         return result;
                     });
+                });
+            }
+            case "thumbnail_server_schem" -> {
+                UUID entry = UUID.fromString(json.get("id").getAsString());
+                yield serverSchematicRequest(player -> {
+                    Path root = schematicRoot(player);
+                    var browser = schematicBrowsers.computeIfAbsent(player.getUniqueId(), id -> new ServerSchematics.Browser());
+                    return () -> {
+                        try {
+                            byte[] data = browser.thumbnail(root, entry, MAX_SCHEMATIC_BYTES);
+                            if (data.length == 0 || data.length > MAX_SCHEMATIC_BYTES) return JsonNull.INSTANCE;
+                            return schematicThumbnail(data, entry);
+                        } catch (IOException error) {
+                            throw new IllegalStateException(error.getMessage(), error);
+                        }
+                    };
                 });
             }
             case "load_local" -> {
@@ -565,6 +583,30 @@ final class FaweWorldEditor {
         return result;
     }
 
+    private static JsonObject schematicThumbnail(byte[] data, UUID id) throws IOException {
+        var clipboard = readSchematic(data, UUID.randomUUID());
+        try {
+            var size = clipboard.getDimensions();
+            var min = clipboard.getMinimumPoint();
+            int longest = Math.max(size.x(), Math.max(size.y(), size.z()));
+            int step = Math.ceilDiv(longest, THUMBNAIL_EDGE);
+            var sampled = BlockVector3.at(Math.ceilDiv(size.x(), step), Math.ceilDiv(size.y(), step),
+                    Math.ceilDiv(size.z(), step));
+            var result = previewHeader(id, sampled);
+            writeGhostBlocks(result, sampled, offset -> clipboard.getBlock(min.add(
+                    sampleCoordinate(offset.x(), size.x(), sampled.x()),
+                    sampleCoordinate(offset.y(), size.y(), sampled.y()),
+                    sampleCoordinate(offset.z(), size.z(), sampled.z()))));
+            return result;
+        } finally {
+            clipboard.close();
+        }
+    }
+
+    private static int sampleCoordinate(int index, int size, int samples) {
+        return samples == 1 ? (size - 1) / 2 : index * (size - 1) / (samples - 1);
+    }
+
     private static JsonObject ghostSection(Clipboard clipboard, UUID id, BlockVector3 offset, int turns,
                                            boolean flip) throws IOException {
         BlockVector3 span = clipboard.getDimensions().subtract(1, 1, 1);
@@ -668,7 +710,7 @@ final class FaweWorldEditor {
         return new JsonPrimitive(Base64.getEncoder().encodeToString(output.toByteArray()));
     }
 
-    private static JsonElement load(State state, byte[] data, boolean retain, boolean detailedPreview) throws IOException {
+    private static Clipboard readSchematic(byte[] data, UUID id) throws IOException {
         // Validate the expanded NBT and dimensions before passing an uploaded file to FAWE.
         var root = NbtIo.readCompressed(new ByteArrayInputStream(data), NbtAccounter.create(MAX_SCHEMATIC_NBT));
         var schematic = root.getCompound("Schematic").orElse(root);
@@ -688,22 +730,26 @@ final class FaweWorldEditor {
         // Each block occupies at least one byte in the palette index array.
         if (blockData.isEmpty() || blockData.get().length < volume)
             throw new IOException("Schematic block data does not cover its dimensions");
-        UUID id = UUID.randomUUID();
         try (var reader = format.getReader(new ByteArrayInputStream(data))) {
-            Clipboard clipboard = reader.read(id, size -> {
+            return reader.read(id, size -> {
                 if (!size.equals(dimensions)) throw new IllegalArgumentException("Schematic dimensions do not match");
                 return Clipboard.create(new CuboidRegion(null, BlockVector3.ZERO, size.subtract(BlockVector3.ONE), false), id);
             });
-            try {
-                JsonObject result = detailedPreview ? preview(clipboard, id) : previewHeader(id, dimensions);
-                if (!detailedPreview) result.addProperty("outlineOnly", true);
-                if (retain) state.retained.put(id, new RetainedClipboard(clipboard, true));
-                else state.replace(clipboard, id, null, true);
-                return result;
-            } catch (RuntimeException | IOException error) {
-                clipboard.close();
-                throw error;
-            }
+        }
+    }
+
+    private static JsonElement load(State state, byte[] data, boolean retain, boolean detailedPreview) throws IOException {
+        UUID id = UUID.randomUUID();
+        Clipboard clipboard = readSchematic(data, id);
+        try {
+            JsonObject result = detailedPreview ? preview(clipboard, id) : previewHeader(id, clipboard.getDimensions());
+            if (!detailedPreview) result.addProperty("outlineOnly", true);
+            if (retain) state.retained.put(id, new RetainedClipboard(clipboard, true));
+            else state.replace(clipboard, id, null, true);
+            return result;
+        } catch (RuntimeException | IOException error) {
+            clipboard.close();
+            throw error;
         }
     }
 
