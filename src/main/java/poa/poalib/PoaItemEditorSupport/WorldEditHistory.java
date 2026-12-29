@@ -2,13 +2,16 @@ package poa.poalib.PoaItemEditorSupport;
 
 import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.bukkit.BukkitPlayer;
+import com.sk89q.worldedit.entity.BaseEntity;
 import com.sk89q.worldedit.extension.input.ParserContext;
 import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldedit.math.Vector3;
 import com.sk89q.worldedit.util.concurrency.LazyReference;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.biome.BiomeType;
 import com.sk89q.worldedit.world.biome.BiomeTypes;
 import com.sk89q.worldedit.world.block.BaseBlock;
+import com.sk89q.worldedit.world.entity.EntityTypes;
 import org.enginehub.linbus.stream.LinBinaryIO;
 import org.enginehub.linbus.tree.LinRootEntry;
 
@@ -42,7 +45,8 @@ import java.util.zip.GZIPOutputStream;
 final class WorldEditHistory {
     record Delta(BlockVector3 position, BaseBlock before, BaseBlock after) {}
     record BiomeDelta(BlockVector3 position, BiomeType before, BiomeType after) {}
-    record Changes(List<Delta> blocks, List<BiomeDelta> biomes) {}
+    record EntityDelta(UUID id, Vector3 position, float yaw, float pitch, BaseEntity state) {}
+    record Changes(List<Delta> blocks, List<BiomeDelta> biomes, List<EntityDelta> entities) {}
 
     private static final int MAX_POINTS = 262_144;
     private static final int MAX_BINARY = 12 * 1024 * 1024;
@@ -86,9 +90,10 @@ final class WorldEditHistory {
         return cipher;
     }
 
-    String seal(UUID player, UUID world, List<Delta> deltas) throws IOException {
-        if (deltas.isEmpty()) return null;
-        if (deltas.size() > MAX_POINTS) throw new IOException("Edit exceeds the history volume limit");
+    String seal(UUID player, UUID world, List<Delta> deltas, List<EntityDelta> entities) throws IOException {
+        if (deltas.isEmpty() && entities.isEmpty()) return null;
+        if ((long) deltas.size() + entities.size() > MAX_POINTS)
+            throw new IOException("Edit exceeds the history volume limit");
         var palette = new LinkedHashMap<BaseBlock, Integer>();
         for (var delta : deltas) {
             palette.computeIfAbsent(delta.before(), ignored -> palette.size());
@@ -96,7 +101,7 @@ final class WorldEditHistory {
         }
         var data = new ByteArrayOutputStream();
         try (var out = new DataOutputStream(new GZIPOutputStream(data))) {
-            out.writeInt(1);
+            out.writeInt(entities.isEmpty() ? 1 : 3);
             out.writeInt(palette.size());
             for (var block : palette.keySet()) {
                 out.writeUTF(block.toImmutableState().getAsString());
@@ -120,6 +125,30 @@ final class WorldEditHistory {
                 out.writeInt(pos.z());
                 out.writeInt(palette.get(delta.before()));
                 out.writeInt(palette.get(delta.after()));
+            }
+            if (!entities.isEmpty()) {
+                out.writeInt(entities.size());
+                for (var entity : entities) {
+                    out.writeLong(entity.id().getMostSignificantBits());
+                    out.writeLong(entity.id().getLeastSignificantBits());
+                    out.writeDouble(entity.position().x());
+                    out.writeDouble(entity.position().y());
+                    out.writeDouble(entity.position().z());
+                    out.writeFloat(entity.yaw());
+                    out.writeFloat(entity.pitch());
+                    out.writeUTF(entity.state().getType().id());
+                    var tag = entity.state().getNbt();
+                    if (tag == null) {
+                        out.writeInt(0);
+                    } else {
+                        var bytes = new ByteArrayOutputStream();
+                        LinBinaryIO.write(new DataOutputStream(bytes), new LinRootEntry("", tag));
+                        if (bytes.size() > MAX_TAG) throw new IOException("An entity exceeds the history size limit");
+                        out.writeInt(bytes.size());
+                        bytes.writeTo(out);
+                    }
+                    if (data.size() > MAX_BINARY) throw new IOException("Edit exceeds the history size limit");
+                }
             }
         }
         return sealPayload(player, world, data);
@@ -180,10 +209,11 @@ final class WorldEditHistory {
         context.setRestricted(false);
         try (var in = new DataInputStream(new GZIPInputStream(new ByteArrayInputStream(decoded)))) {
             int version = in.readInt();
-            if (version == 2) return new Changes(List.of(), readBiomes(in));
-            if (version != 1) throw new IOException("Unsupported history version");
+            if (version == 2) return new Changes(List.of(), readBiomes(in), List.of());
+            if (version != 1 && version != 3) throw new IOException("Unsupported history version");
+            int minimum = version == 3 ? 0 : 1;
             int paletteSize = in.readInt();
-            if (paletteSize < 1 || paletteSize > MAX_POINTS * 2) throw new IOException("Invalid history palette");
+            if (paletteSize < minimum || paletteSize > MAX_POINTS * 2) throw new IOException("Invalid history palette");
             var palette = new ArrayList<BaseBlock>(paletteSize);
             for (int index = 0; index < paletteSize; index++) {
                 var block = manager.getBlockFactory().parseFromInput(in.readUTF(), context);
@@ -198,14 +228,38 @@ final class WorldEditHistory {
                 palette.add(block);
             }
             int total = in.readInt();
-            if (total < 1 || total > MAX_POINTS) throw new IOException("Invalid history volume");
+            if (total < minimum || total > MAX_POINTS) throw new IOException("Invalid history volume");
             var result = new ArrayList<Delta>(total);
             for (int index = 0; index < total; index++) {
                 var pos = BlockVector3.at(in.readInt(), in.readInt(), in.readInt());
                 result.add(new Delta(pos, palette.get(in.readInt()), palette.get(in.readInt())));
             }
-            return new Changes(result, List.of());
+            return new Changes(result, List.of(), version == 3 ? readEntities(in, MAX_POINTS - total) : List.of());
         }
+    }
+
+    private static List<EntityDelta> readEntities(DataInputStream in, int limit) throws IOException {
+        int count = in.readInt();
+        if (count < 1 || count > limit) throw new IOException("Invalid entity history volume");
+        var entities = new ArrayList<EntityDelta>(count);
+        for (int index = 0; index < count; index++) {
+            var id = new UUID(in.readLong(), in.readLong());
+            var position = Vector3.at(in.readDouble(), in.readDouble(), in.readDouble());
+            float yaw = in.readFloat(), pitch = in.readFloat();
+            var type = EntityTypes.get(in.readUTF());
+            if (type == null || type == EntityTypes.PLAYER) throw new IOException("An entity type from this edit is unavailable");
+            int size = in.readInt();
+            if (size < 0 || size > MAX_TAG) throw new IOException("Invalid entity history tag size");
+            BaseEntity state = new BaseEntity(type);
+            if (size > 0) {
+                var bytes = in.readNBytes(size);
+                if (bytes.length != size) throw new IOException("Truncated entity history tag");
+                var tag = LinRootEntry.readFrom(LinBinaryIO.read(new DataInputStream(new ByteArrayInputStream(bytes)))).value();
+                state = new BaseEntity(type, LazyReference.computed(tag));
+            }
+            entities.add(new EntityDelta(id, position, yaw, pitch, state));
+        }
+        return entities;
     }
 
     private static List<BiomeDelta> readBiomes(DataInputStream in) throws IOException {

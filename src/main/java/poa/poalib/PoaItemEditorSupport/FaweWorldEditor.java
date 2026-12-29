@@ -12,6 +12,7 @@ import com.sk89q.worldedit.EditSession;
 import com.sk89q.worldedit.WorldEdit;
 import com.sk89q.worldedit.WorldEditException;
 import com.sk89q.worldedit.bukkit.BukkitAdapter;
+import com.sk89q.worldedit.bukkit.BukkitEntity;
 import com.sk89q.worldedit.bukkit.BukkitPlayer;
 import com.sk89q.worldedit.entity.BaseEntity;
 import com.sk89q.worldedit.entity.Entity;
@@ -27,6 +28,7 @@ import com.sk89q.worldedit.math.Vector3;
 import com.sk89q.worldedit.math.transform.AffineTransform;
 import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.util.Location;
+import com.sk89q.worldedit.util.concurrency.LazyReference;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldedit.world.biome.BiomeType;
 import com.sk89q.worldedit.world.biome.BiomeTypes;
@@ -40,10 +42,12 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.NbtAccounter;
 import net.minecraft.nbt.NbtIo;
+import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.craftbukkit.block.data.CraftBlockData;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
+import org.enginehub.linbus.tree.LinCompoundTag;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -886,25 +890,13 @@ final class FaweWorldEditor {
                     ? planEntities(clipboard, edit, area, masks, target, span,
                             entityTransform(orientation, flip ? mirror.concatenate(transform) : transform),
                             !imported || pasteImportedNbt)
-                    : List.<EntityPlacement>of();
-            result = changed(actor, area, edit, action, plan, null);
-            if (result.get("complete").getAsBoolean() && !entities.isEmpty()) {
-                edit.flushQueue();
-                int applied = 0;
-                for (var entity : entities) {
-                    if (edit.createEntity(entity.location(), entity.state()) != null) applied++;
-                }
-                String message = result.get("message").getAsString() + ", " + applied + " entity(s)";
-                if (applied < entities.size()) message += " (" + (entities.size() - applied) + " rejected by FAWE)";
-                result.addProperty("message", message);
-            }
+                    : List.<WorldEditHistory.EntityDelta>of();
+            result = apply(actor, area, edit, blockChanges(area, edit, plan, null), action, entities);
         }
         if (move) state.source = null;
         if (consume && result.get("complete").getAsBoolean()) state.release(id);
         return result;
     }
-
-    private record EntityPlacement(Location location, BaseEntity state) {}
 
     private static AffineTransform entityTransform(BoxOrientation orientation, AffineTransform horizontal) {
         if (orientation == null) return horizontal;
@@ -917,15 +909,15 @@ final class FaweWorldEditor {
         return new AffineTransform(matrix);
     }
 
-    private static List<EntityPlacement> planEntities(Clipboard clipboard, EditSession edit, Area area,
-                                                       WorldEditMasks masks, BlockVector3 target, BlockVector3 span,
-                                                       AffineTransform transform, boolean allowNbt)
+    private static List<WorldEditHistory.EntityDelta> planEntities(Clipboard clipboard, EditSession edit, Area area,
+                                                                 WorldEditMasks masks, BlockVector3 target, BlockVector3 span,
+                                                                 AffineTransform transform, boolean allowNbt)
             throws WorldEditException {
         var sourceEntities = clipboard.getEntities();
         if (sourceEntities.isEmpty()) return List.of();
         if (!allowNbt) throw new IllegalArgumentException("Pasting imported entities requires worldedit.setnbt");
 
-        var placements = new ArrayList<EntityPlacement>();
+        var placements = new ArrayList<WorldEditHistory.EntityDelta>();
         var selection = clipboard.getRegion();
         var rules = masks.bind(clipboard, edit);
         var protectedRegions = edit.getRegionExtent();
@@ -941,7 +933,8 @@ final class FaweWorldEditor {
                 if (!rules.destination().test(block)) return null;
                 if (protectedRegions != null && !protectedRegions.contains(block))
                     throw new IllegalArgumentException("Entity paste intersects a protected region");
-                placements.add(new EntityPlacement(new Location(edit, point, location.getYaw(), location.getPitch()), state));
+                placements.add(new WorldEditHistory.EntityDelta(UUID.randomUUID(), point,
+                        location.getYaw(), location.getPitch(), state));
                 return null;
             }
         };
@@ -1336,6 +1329,11 @@ final class FaweWorldEditor {
 
     private JsonObject changed(BukkitPlayer actor, Area area, EditSession edit, String action, EditPlan plan,
                                Map<BlockVector3, BaseBlock> original) throws IOException {
+        return apply(actor, area, edit, blockChanges(area, edit, plan, original), action);
+    }
+
+    private static List<WorldEditHistory.Delta> blockChanges(Area area, EditSession edit, EditPlan plan,
+                                                            Map<BlockVector3, BaseBlock> original) {
         var changes = new ArrayList<WorldEditHistory.Delta>();
         var regions = edit.getRegionExtent();
         for (var entry : plan.build(edit).entrySet()) {
@@ -1348,7 +1346,7 @@ final class FaweWorldEditor {
             if (!WorldEditHistory.matches(before, entry.getValue()))
                 changes.add(new WorldEditHistory.Delta(point, before, entry.getValue()));
         }
-        return apply(actor, area, edit, changes, action);
+        return changes;
     }
 
     private JsonObject brush(State state, BukkitPlayer actor, World world, Area area, WorldBrushes.Stroke brush,
@@ -1384,9 +1382,14 @@ final class FaweWorldEditor {
 
     private JsonObject apply(BukkitPlayer actor, Area area, EditSession edit, List<WorldEditHistory.Delta> changes,
                              String action) throws IOException {
-        checkLimit(actor, changes.size());
+        return apply(actor, area, edit, changes, action, List.of());
+    }
+
+    private JsonObject apply(BukkitPlayer actor, Area area, EditSession edit, List<WorldEditHistory.Delta> changes,
+                             String action, List<WorldEditHistory.EntityDelta> entities) throws IOException {
+        checkLimit(actor, changes.size() + entities.size());
         checkHistoryNbt(actor, changes);
-        String sealed = history.seal(actor.getUniqueId(), area.worldId(), changes);
+        String sealed = history.seal(actor.getUniqueId(), area.worldId(), changes, entities);
         var applied = new ArrayList<WorldEditHistory.Delta>(changes.size());
         for (var delta : changes) {
             if (edit.setBlock(delta.position(), delta.after())) applied.add(delta);
@@ -1405,14 +1408,87 @@ final class FaweWorldEditor {
                 }
             }
         }
-        if (!complete || containerPlaced) sealed = history.seal(actor.getUniqueId(), area.worldId(), applied);
+        var spawned = new ArrayList<WorldEditHistory.EntityDelta>();
+        try {
+            if (complete && !entities.isEmpty()) spawnEntities(edit, entities, spawned);
+            if (!complete || containerPlaced || spawned.size() != entities.size())
+                sealed = history.seal(actor.getUniqueId(), area.worldId(), applied, spawned);
+        } catch (IOException | RuntimeException error) {
+            if (!entities.isEmpty()) {
+                rollbackSpawned(edit, spawned, area.worldId());
+                for (var delta : applied.reversed()) edit.setBlock(delta.position(), delta.before());
+            }
+            throw error;
+        }
         var result = new JsonObject();
         result.addProperty("applied", applied.size());
         result.addProperty("complete", complete);
-        result.addProperty("message", action + ": " + applied.size() + " block(s)"
-                + (complete ? "" : " ? FAWE stopped the edit"));
+        String message = action + ": " + applied.size() + " block(s)" + (complete ? "" : " ? FAWE stopped the edit");
+        if (complete && !entities.isEmpty()) {
+            message += ", " + spawned.size() + " entity(s)";
+            if (spawned.size() < entities.size()) message += " (" + (entities.size() - spawned.size()) + " rejected by FAWE)";
+        }
+        result.addProperty("message", message);
         if (sealed != null) result.addProperty("history", sealed);
         return result;
+    }
+
+    private static void spawnEntities(EditSession edit, List<WorldEditHistory.EntityDelta> entities,
+                                      List<WorldEditHistory.EntityDelta> spawned) {
+        edit.flushQueue();
+        for (var entity : entities) {
+            var location = new Location(edit, entity.position(), entity.yaw(), entity.pitch());
+            var state = entity.state();
+            if (state.getNbt() == null)
+                state = new BaseEntity(state.getType(), LazyReference.computed(LinCompoundTag.builder().build()));
+            // Reuse the recorded UUID on redo so the same history entry can undo it again.
+            if (edit.createEntity(location, state, entity.id()) != null) spawned.add(entity);
+        }
+        edit.flushQueue();
+        TaskManager.taskManager().sync(() -> {
+            spawned.removeIf(entity -> Bukkit.getEntity(entity.id()) == null);
+            return null;
+        });
+    }
+
+    private static List<WorldEditHistory.EntityDelta> removeEntities(List<WorldEditHistory.EntityDelta> entities,
+                                                                    Area area, EditSession edit) {
+        return TaskManager.taskManager().sync(() -> {
+            var live = new ArrayList<org.bukkit.entity.Entity>(entities.size());
+            var removed = new ArrayList<WorldEditHistory.EntityDelta>(entities.size());
+            var regions = edit.getRegionExtent();
+            for (var delta : entities) {
+                var entity = Bukkit.getEntity(delta.id());
+                if (entity == null || !entity.isValid() || !entity.getWorld().getUID().equals(area.worldId())
+                        || !delta.state().getType().equals(BukkitAdapter.adapt(entity.getType())))
+                    throw new IllegalArgumentException("A pasted entity is missing or unloaded");
+                var location = entity.getLocation();
+                var point = BlockVector3.at(location.getBlockX(), location.getBlockY(), location.getBlockZ());
+                area.require(point);
+                if (regions != null && !regions.contains(point))
+                    throw new IllegalArgumentException("A pasted entity is in a protected region");
+                var state = new BukkitEntity(entity).getState();
+                if (state == null) throw new IllegalArgumentException("Could not snapshot a pasted entity before undo");
+                var snapshot = new BaseEntity(state.getType(), LazyReference.computed(state.getNbt()));
+                removed.add(new WorldEditHistory.EntityDelta(delta.id(), Vector3.at(location.getX(), location.getY(), location.getZ()),
+                        location.getYaw(), location.getPitch(), snapshot));
+                live.add(entity);
+            }
+            live.forEach(org.bukkit.entity.Entity::remove);
+            return removed;
+        });
+    }
+
+    private static void rollbackSpawned(EditSession edit, List<WorldEditHistory.EntityDelta> spawned, UUID world) {
+        if (spawned.isEmpty()) return;
+        edit.flushQueue();
+        TaskManager.taskManager().sync(() -> {
+            for (var delta : spawned) {
+                var entity = Bukkit.getEntity(delta.id());
+                if (entity != null && entity.getWorld().getUID().equals(world)) entity.remove();
+            }
+            return null;
+        });
     }
 
     private JsonObject replay(BukkitPlayer actor, World world, Area area, String token, boolean undo) throws IOException {
@@ -1428,7 +1504,12 @@ final class FaweWorldEditor {
             return result;
         }
         var deltas = changes.blocks();
-        checkLimit(actor, deltas.size());
+        var entities = changes.entities();
+        checkLimit(actor, deltas.size() + entities.size());
+        if (!undo) {
+            int limit = actor.getLimit().MAX_ENTITIES.get();
+            if (limit >= 0 && entities.size() > limit) throw new IllegalArgumentException("History exceeds your FAWE entity limit");
+        }
         checkHistoryNbt(actor, deltas);
         try (EditSession edit = editSession(actor, world)) {
             var regions = edit.getRegionExtent();
@@ -1441,6 +1522,21 @@ final class FaweWorldEditor {
                 if (!WorldEditHistory.matches(edit.getFullBlock(point), expected))
                     throw new IllegalArgumentException("The world has changed since this edit");
             }
+            for (var entity : entities) {
+                var point = entity.position().toBlockPoint();
+                area.require(point);
+                if (regions != null && !regions.contains(point))
+                    throw new IllegalArgumentException("Entity history intersects a protected region");
+            }
+            if (!undo && !entities.isEmpty()) TaskManager.taskManager().sync(() -> {
+                for (var entity : entities) {
+                    if (Bukkit.getEntity(entity.id()) != null)
+                        throw new IllegalArgumentException("A pasted entity from this edit already exists");
+                }
+                return null;
+            });
+            var removed = undo && !entities.isEmpty() ? removeEntities(entities, area, edit) : List.<WorldEditHistory.EntityDelta>of();
+            var spawned = new ArrayList<WorldEditHistory.EntityDelta>();
             var applied = new ArrayList<WorldEditHistory.Delta>();
             try {
                 for (var delta : deltas) {
@@ -1448,13 +1544,20 @@ final class FaweWorldEditor {
                         throw new IllegalStateException("FAWE rejected the history replay");
                     applied.add(delta);
                 }
+                if (!undo && !entities.isEmpty()) {
+                    spawnEntities(edit, entities, spawned);
+                    if (spawned.size() != entities.size()) throw new IllegalStateException("FAWE rejected the entity history replay");
+                }
             } catch (RuntimeException error) {
+                rollbackSpawned(edit, spawned, area.worldId());
                 for (var delta : applied.reversed()) edit.setBlock(delta.position(), undo ? delta.after() : delta.before());
+                if (!removed.isEmpty()) spawnEntities(edit, removed, new ArrayList<>());
                 throw error;
             }
         }
         var result = new JsonObject();
-        result.addProperty("message", (undo ? "Undid " : "Redid ") + deltas.size() + " block(s)");
+        result.addProperty("message", (undo ? "Undid " : "Redid ") + deltas.size() + " block(s)"
+                + (entities.isEmpty() ? "" : ", " + entities.size() + " entity(s)"));
         return result;
     }
 
