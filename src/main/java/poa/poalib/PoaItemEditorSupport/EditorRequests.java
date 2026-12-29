@@ -51,6 +51,7 @@ final class EditorRequests {
                     result.addProperty("worldEditClipboardOptions", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditServerSchematics", worldEditor != null && worldEditor.serverSchematicsAllowed(player));
                     result.addProperty("worldEditBrushOptions", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditOffscreenPaint", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditTerrainBrushPlans", worldEditor != null && worldEditor.available());
                     return result;
                 };

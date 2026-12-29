@@ -187,8 +187,13 @@ final class FaweWorldEditor {
 
     record Area(UUID worldId, int minY, int maxY, double centerX, double centerZ, double border,
                 java.util.Set<Long> sentChunks, int minX, int maxX, int minZ, int maxZ) {
+        Area withoutViewRestriction() {
+            // FAWE loads block chunks as the edit session reads or writes them.
+            return new Area(worldId, minY, maxY, centerX, centerZ, border, null, minX, maxX, minZ, maxZ);
+        }
+
         boolean contains(BlockVector3 point) {
-            return insideWorld(point) && sentChunks.contains(Chunk.getChunkKey(point.x() >> 4, point.z() >> 4));
+            return insideWorld(point) && (sentChunks == null || sentChunks.contains(Chunk.getChunkKey(point.x() >> 4, point.z() >> 4)));
         }
 
         boolean insideWorld(BlockVector3 point) {
@@ -197,12 +202,14 @@ final class FaweWorldEditor {
         }
 
         void require(BlockVector3 point) {
-            if (!contains(point)) throw new IllegalArgumentException("Target is outside the chunks sent to your client or world bounds");
+            if (!insideWorld(point)) throw new IllegalArgumentException("Target is outside the world border or build height");
+            if (!contains(point)) throw new IllegalArgumentException("Target is outside the chunks sent to your client");
         }
 
         void require(Bounds box) {
             require(box.min());
             require(box.max());
+            if (sentChunks == null) return;
             for (int x = box.min().x() >> 4; x <= box.max().x() >> 4; x++) {
                 for (int z = box.min().z() >> 4; z <= box.max().z() >> 4; z++) {
                     if (!sentChunks.contains(Chunk.getChunkKey(x, z)))
@@ -224,7 +231,7 @@ final class FaweWorldEditor {
                     require(player, COPY);
                     if (move) require(player, "worldedit.clipboard.cut");
                     return work(player, (state, actor, world, area) -> {
-                        area.require(selection);
+                        area.withoutViewRestriction().require(selection);
                         return capture(state, actor, world, selection, move, retain, entities);
                     });
                 };
@@ -324,7 +331,7 @@ final class FaweWorldEditor {
                     if (move) require(player, "worldedit.clipboard.cut");
                     boolean pasteImportedNbt = player.hasPermission("worldedit.setnbt");
                     return work(player, (state, actor, world, area) ->
-                            place(state, actor, world, area, clipboardId, target, move, includeAir, pasteImportedNbt,
+                            place(state, actor, world, area.withoutViewRestriction(), clipboardId, target, move, includeAir, pasteImportedNbt,
                                     replaceBlocks, entities, turns, flip, orientation, masks, consume));
                 };
             }
@@ -364,8 +371,9 @@ final class FaweWorldEditor {
                 yield player -> {
                     require(player, "worldedit.region.set");
                     return work(player, (state, actor, world, area) -> {
-                        area.require(box);
-                        return changed(actor, world, area, "Clear selection", edit -> {
+                        var editArea = area.withoutViewRestriction();
+                        editArea.require(box);
+                        return changed(actor, world, editArea, "Clear selection", edit -> {
                             Map<BlockVector3, BaseBlock> blocks = new LinkedHashMap<>();
                             BaseBlock air = BlockTypes.AIR.getDefaultState().toBaseBlock();
                             var rules = masks.bind(edit, edit);
@@ -403,6 +411,7 @@ final class FaweWorldEditor {
                 String material = WorldBrushes.material(json);
                 long[] points = paintPoints(json.get("points").getAsString());
                 var palette = paintPalette(json, material, points.length);
+                var surfaceChecks = paintSurfaceChecks(json, points.length);
                 boolean freehand = json.has("freehand") && json.get("freehand").getAsBoolean();
                 boolean copyProperties = json.has("copyProperties") && json.get("copyProperties").getAsBoolean();
                 UUID pattern = json.has("patternClipboard") ? UUID.fromString(json.get("patternClipboard").getAsString()) : null;
@@ -414,10 +423,12 @@ final class FaweWorldEditor {
                     if (pattern != null) {
                         require(player, PASTE);
                         return work(player, (state, actor, world, area) ->
-                                paintClipboard(actor, world, area, clipboard(state, pattern), points, masks, stamp, surfaceOnly));
+                                paintClipboard(actor, world, area.withoutViewRestriction(), clipboard(state, pattern),
+                                        points, masks, stamp, surfaceOnly));
                     }
                     return work(player, (state, actor, world, area) ->
-                            paint(actor, world, area, points, palette, masks, freehand, copyProperties));
+                            paint(actor, world, area.withoutViewRestriction(), points, palette, masks, freehand,
+                                    copyProperties, surfaceChecks));
                 };
             }
             case "paint_biomes" -> {
@@ -449,7 +460,7 @@ final class FaweWorldEditor {
                 boolean undo = json.get("undo").getAsBoolean();
                 yield player -> {
                     require(player, undo ? "worldedit.history.undo" : "worldedit.history.redo");
-                    return work(player, (state, actor, world, area) -> replay(actor, world, area, token, undo));
+                    return work(player, (state, actor, world, area) -> replay(actor, world, area.withoutViewRestriction(), token, undo));
                 };
             }
             default -> throw new IllegalArgumentException("Unknown world editor action");
@@ -557,20 +568,7 @@ final class FaweWorldEditor {
                 for (BlockVector3 point : selection) clipboard.setBlock(point, edit.getFullBlock(point));
             }
             if (entities) {
-                int entityLimit = actor.getLimit().MAX_ENTITIES.get();
-                TaskManager.taskManager().sync(() -> {
-                    int count = 0;
-                    for (Entity entity : world.getEntities(selection)) {
-                        BaseEntity snapshot = entity.getState();
-                        if (snapshot == null || snapshot.getType() == EntityTypes.PLAYER) continue;
-                        if (entityLimit >= 0 && ++count > entityLimit)
-                            throw new IllegalArgumentException("Selection exceeds your FAWE entity limit");
-                        var location = entity.getLocation();
-                        clipboard.createEntity(new Location(clipboard, location.toVector(),
-                                location.getYaw(), location.getPitch()), snapshot);
-                    }
-                    return null;
-                });
+                captureEntities(actor, BukkitAdapter.adapt(world), box, selection, clipboard);
             }
             UUID id = UUID.randomUUID();
             JsonObject preview = preview(clipboard, id);
@@ -580,6 +578,33 @@ final class FaweWorldEditor {
         } catch (RuntimeException | IOException error) {
             clipboard.close();
             throw error;
+        }
+    }
+
+    private static void captureEntities(BukkitPlayer actor, org.bukkit.World world, Bounds box, CuboidRegion selection,
+                                        Clipboard clipboard) {
+        int entityLimit = actor.getLimit().MAX_ENTITIES.get();
+        var copied = new HashSet<UUID>();
+        for (int x = box.min().x() >> 4; x <= box.max().x() >> 4; x++) {
+            for (int z = box.min().z() >> 4; z <= box.max().z() >> 4; z++) {
+                var chunk = world.getChunkAtAsync(x, z, true).join();
+                TaskManager.taskManager().sync(() -> {
+                    for (var live : chunk.getEntities()) {
+                        if (live instanceof Player) continue;
+                        var entity = new BukkitEntity(live);
+                        var location = entity.getLocation();
+                        if (!selection.contains(location.toVector().toBlockPoint()) || copied.contains(live.getUniqueId())) continue;
+                        var snapshot = entity.getState();
+                        if (snapshot == null) continue;
+                        if (entityLimit >= 0 && copied.size() >= entityLimit)
+                            throw new IllegalArgumentException("Selection exceeds your FAWE entity limit");
+                        copied.add(live.getUniqueId());
+                        clipboard.createEntity(new Location(clipboard, location.toVector(),
+                                location.getYaw(), location.getPitch()), snapshot);
+                    }
+                    return null;
+                });
+            }
         }
     }
 
@@ -1254,8 +1279,19 @@ final class FaweWorldEditor {
         return new PaintPalette(palette, indices);
     }
 
+    private static BitSet paintSurfaceChecks(JsonObject json, int points) {
+        if (!json.has("surfaceChecks")) return new BitSet();
+        String encoded = json.get("surfaceChecks").getAsString();
+        if (encoded.length() > 4 * ((points + 23) / 24))
+            throw new IllegalArgumentException("Invalid paint surface checks");
+        var checks = BitSet.valueOf(Base64.getDecoder().decode(encoded));
+        if (checks.length() > points) throw new IllegalArgumentException("Paint surface checks do not match the stroke");
+        return checks;
+    }
+
     private JsonObject paint(BukkitPlayer actor, World world, Area area, long[] positions, PaintPalette palette,
-                             WorldEditMasks masks, boolean freehand, boolean copyProperties) throws IOException {
+                             WorldEditMasks masks, boolean freehand, boolean copyProperties,
+                             BitSet surfaceChecks) throws IOException {
         var paints = new ArrayList<BaseBlock>();
         var matchedStates = new ArrayList<Map<com.sk89q.worldedit.world.block.BlockState, BaseBlock>>();
         for (String material : palette.materials()) {
@@ -1280,6 +1316,7 @@ final class FaweWorldEditor {
                 if (!rules.source().test(point) || !rules.destination().test(point)) continue;
                 var previous = edit.getFullBlock(point);
                 if (previous.getNbtReference() != null || (!affectsAir && previous.getBlockType().getMaterial().isAir())) continue;
+                if (surfaceChecks.get(i) && !WorldBrushes.hasExposedFace(edit, area, point)) continue;
                 var target = copyProperties
                         ? matchedStates.get(index).computeIfAbsent(previous.toImmutableState(), source -> copyPaintProperties(paint, source))
                         : paint;
@@ -1451,6 +1488,20 @@ final class FaweWorldEditor {
         });
     }
 
+    private static void loadEntityHistoryChunks(org.bukkit.World world, List<WorldEditHistory.EntityDelta> entities) {
+        var chunks = new LongOpenHashSet();
+        for (var entity : entities) {
+            var point = entity.position().toBlockPoint();
+            int x = point.x() >> 4, z = point.z() >> 4;
+            if (!chunks.add(Chunk.getChunkKey(x, z))) continue;
+            var chunk = world.getChunkAtAsync(x, z, false).join();
+            if (chunk != null) TaskManager.taskManager().sync(() -> {
+                chunk.getEntities();
+                return null;
+            });
+        }
+    }
+
     private static List<WorldEditHistory.EntityDelta> removeEntities(List<WorldEditHistory.EntityDelta> entities,
                                                                     Area area, EditSession edit) {
         return TaskManager.taskManager().sync(() -> {
@@ -1535,6 +1586,7 @@ final class FaweWorldEditor {
                 }
                 return null;
             });
+            if (undo) loadEntityHistoryChunks(BukkitAdapter.adapt(world), entities);
             var removed = undo && !entities.isEmpty() ? removeEntities(entities, area, edit) : List.<WorldEditHistory.EntityDelta>of();
             var spawned = new ArrayList<WorldEditHistory.EntityDelta>();
             var applied = new ArrayList<WorldEditHistory.Delta>();
