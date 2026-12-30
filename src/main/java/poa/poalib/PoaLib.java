@@ -33,6 +33,7 @@ public final class PoaLib extends JavaPlugin {
     private static boolean worldGuardReady;
 
     private PoaItemEditorSupport poaItemEditorSupport;
+    private SpectatorHeads spectatorHeads;
     private NoClipManager noClipManager;
     private PoaJumpManager poaJumpManager;
     private PoaReachManager poaReachManager;
@@ -176,6 +177,7 @@ public final class PoaLib extends JavaPlugin {
 
         poaItemEditorSupport = new PoaItemEditorSupport(this);
         poaItemEditorSupport.enable();
+        spectatorHeads = new SpectatorHeads(this);
 
     }
 
@@ -326,6 +328,7 @@ public final class PoaLib extends JavaPlugin {
     @Override
     public void onDisable() {
         if (poaItemEditorSupport != null) poaItemEditorSupport.disable();
+        if (spectatorHeads != null) spectatorHeads.disable();
 
         getServer().getMessenger().unregisterIncomingPluginChannel(this, NoClipManager.CHANNEL);
         getServer().getMessenger().unregisterIncomingPluginChannel(this, PoaJumpManager.CHANNEL);
