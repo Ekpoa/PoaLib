@@ -74,6 +74,8 @@ import java.util.zip.InflaterInputStream;
 
 /** Captures Bukkit state on the server thread, then performs bounded FAWE work on the editor worker. */
 final class FaweWorldEditor {
+    private static final int MAX_MAGIC_POINTS = 1_048_576;
+    private static final int MAX_MAGIC_CLIPBOARD_VOLUME = 8 * 1024 * 1024;
     private static final int MAX_SELECTION_VOLUME = 131_072;
     private static final int MAX_DETAILED_PREVIEW_VOLUME = 131_072;
     private static final int THUMBNAIL_EDGE = 32;
@@ -112,7 +114,11 @@ final class FaweWorldEditor {
         return fawe.isEnabled();
     }
 
-    private record RetainedClipboard(Clipboard clipboard, boolean imported) {}
+    private record RetainedClipboard(Clipboard clipboard, boolean imported, List<BlockVector3> points) {
+        RetainedClipboard(Clipboard clipboard, boolean imported) {
+            this(clipboard, imported, null);
+        }
+    }
 
     private static final class State {
         final AtomicBoolean busy = new AtomicBoolean();
@@ -234,6 +240,41 @@ final class FaweWorldEditor {
                         area.withoutViewRestriction().require(selection);
                         return capture(state, actor, world, selection, move, retain, entities);
                     });
+                };
+            }
+            case "copy_points" -> {
+                long[] packed = readPoints(json.get("points").getAsString(), MAX_MAGIC_POINTS, "magic selection");
+                boolean entities = json.has("entities") && json.get("entities").getAsBoolean();
+                yield player -> {
+                    require(player, COPY);
+                    return work(player, (state, actor, world, area) -> {
+                        var points = new ArrayList<BlockVector3>(packed.length);
+                        BlockVector3 min = null, max = null;
+                        for (long key : packed) {
+                            BlockVector3 point = unpackPoint(key);
+                            area.require(point);
+                            points.add(point);
+                            min = min == null ? point : min.getMinimum(point);
+                            max = max == null ? point : max.getMaximum(point);
+                        }
+                        Bounds box = new Bounds(min, max);
+                        if (clipboardVolume(box.dimensions()) > MAX_MAGIC_CLIPBOARD_VOLUME)
+                            throw new IllegalArgumentException("Magic selection exceeds the clipboard volume limit");
+                        return capture(state, actor, world, box, false, true, entities, points);
+                    });
+                };
+            }
+            case "delete_points" -> {
+                long[] points = readPoints(json.get("points").getAsString(), MAX_SELECTION_VOLUME, "magic selection");
+                yield player -> {
+                    require(player, "worldedit.region.set");
+                    return work(player, (state, actor, world, area) ->
+                            changed(actor, world, area.withoutViewRestriction(), "Clear magic selection", edit -> {
+                                Map<BlockVector3, BaseBlock> blocks = new LinkedHashMap<>();
+                                BaseBlock air = BlockTypes.AIR.getDefaultState().toBaseBlock();
+                                for (long key : points) blocks.put(unpackPoint(key), air);
+                                return blocks;
+                            }));
                 };
             }
             case "ghost_section" -> {
@@ -559,20 +600,37 @@ final class FaweWorldEditor {
 
     private static JsonElement capture(State state, BukkitPlayer actor, World world, Bounds box, boolean move,
                                        boolean retain, boolean entities) throws WorldEditException, IOException {
+        return capture(state, actor, world, box, move, retain, entities, null);
+    }
+
+    private static JsonElement capture(State state, BukkitPlayer actor, World world, Bounds box, boolean move,
+                                       boolean retain, boolean entities, List<BlockVector3> points)
+            throws WorldEditException, IOException {
         clipboardVolume(box.dimensions());
         var selection = new CuboidRegion(world, box.min(), box.max());
         var clipboard = new BlockArrayClipboard(selection);
         clipboard.setOrigin(box.min());
         try {
             try (var edit = editSession(actor, world)) {
-                for (BlockVector3 point : selection) clipboard.setBlock(point, edit.getFullBlock(point));
+                Iterable<BlockVector3> source = points == null ? selection : points;
+                for (BlockVector3 point : source) clipboard.setBlock(point, edit.getFullBlock(point));
             }
             if (entities) {
-                captureEntities(actor, BukkitAdapter.adapt(world), box, selection, clipboard);
+                if (points == null) captureEntities(actor, BukkitAdapter.adapt(world), box, selection::contains, null, clipboard);
+                else {
+                    var selected = new LongOpenHashSet(points.size());
+                    var chunks = new LongOpenHashSet();
+                    for (BlockVector3 point : points) {
+                        selected.add(BlockPos.asLong(point.x(), point.y(), point.z()));
+                        chunks.add(Chunk.getChunkKey(point.x() >> 4, point.z() >> 4));
+                    }
+                    captureEntities(actor, BukkitAdapter.adapt(world), box,
+                            point -> selected.contains(BlockPos.asLong(point.x(), point.y(), point.z())), chunks, clipboard);
+                }
             }
             UUID id = UUID.randomUUID();
             JsonObject preview = preview(clipboard, id);
-            if (retain) state.retained.put(id, new RetainedClipboard(clipboard, false));
+            if (retain) state.retained.put(id, new RetainedClipboard(clipboard, false, points));
             else state.replace(clipboard, id, move ? box.min() : null, false);
             return preview;
         } catch (RuntimeException | IOException error) {
@@ -581,19 +639,20 @@ final class FaweWorldEditor {
         }
     }
 
-    private static void captureEntities(BukkitPlayer actor, org.bukkit.World world, Bounds box, CuboidRegion selection,
-                                        Clipboard clipboard) {
+    private static void captureEntities(BukkitPlayer actor, org.bukkit.World world, Bounds box,
+                                        Predicate<BlockVector3> selected, LongOpenHashSet chunks, Clipboard clipboard) {
         int entityLimit = actor.getLimit().MAX_ENTITIES.get();
         var copied = new HashSet<UUID>();
         for (int x = box.min().x() >> 4; x <= box.max().x() >> 4; x++) {
             for (int z = box.min().z() >> 4; z <= box.max().z() >> 4; z++) {
+                if (chunks != null && !chunks.contains(Chunk.getChunkKey(x, z))) continue;
                 var chunk = world.getChunkAtAsync(x, z, true).join();
                 TaskManager.taskManager().sync(() -> {
                     for (var live : chunk.getEntities()) {
                         if (live instanceof Player) continue;
                         var entity = new BukkitEntity(live);
                         var location = entity.getLocation();
-                        if (!selection.contains(location.toVector().toBlockPoint()) || copied.contains(live.getUniqueId())) continue;
+                        if (!selected.test(location.toVector().toBlockPoint()) || copied.contains(live.getUniqueId())) continue;
                         var snapshot = entity.getState();
                         if (snapshot == null) continue;
                         if (entityLimit >= 0 && copied.size() >= entityLimit)
@@ -825,6 +884,7 @@ final class FaweWorldEditor {
         Clipboard clipboard = clipboard(state, id);
         var retained = state.retained.get(id);
         boolean imported = retained == null ? state.imported : retained.imported();
+        List<BlockVector3> selectedPoints = retained == null ? null : retained.points();
         if (move && retained != null) throw new IllegalArgumentException("A staged clipboard can only be pasted");
         BlockVector3 min = clipboard.getMinimumPoint();
         BlockVector3 span = clipboard.getDimensions().subtract(1, 1, 1);
@@ -853,7 +913,8 @@ final class FaweWorldEditor {
             Map<BlockVector3, BaseBlock> changes = new LinkedHashMap<>();
             var orientedStates = new HashMap<BlockState, BlockState>();
             List<BlockVector3> clear = new ArrayList<>();
-            for (BlockVector3 point : clipboard.getRegion()) {
+            Iterable<BlockVector3> sourcePoints = selectedPoints == null ? clipboard.getRegion() : selectedPoints;
+            for (BlockVector3 point : sourcePoints) {
                 BaseBlock block = clipboard.getFullBlock(point);
                 BlockVector3 offset = point.subtract(min);
                 boolean air = block.getBlockType().getMaterial().isAir();
@@ -1014,13 +1075,21 @@ final class FaweWorldEditor {
                 .fastMode(false).combineStages(false).changeSetNull().build();
     }
 
+    private static BlockVector3 unpackPoint(long packed) {
+        return BlockVector3.at(BlockPos.getX(packed), BlockPos.getY(packed), BlockPos.getZ(packed));
+    }
+
     private static long[] paintPoints(String encoded) {
-        int bytes = MAX_PAINT_BATCH * Long.BYTES;
+        return readPoints(encoded, MAX_PAINT_BATCH, "paint batch");
+    }
+
+    private static long[] readPoints(String encoded, int limit, String label) {
+        int bytes = limit * Long.BYTES;
         if (encoded.isEmpty() || encoded.length() > 4 * ((bytes + 2) / 3))
-            throw new IllegalArgumentException("Invalid paint batch size");
+            throw new IllegalArgumentException("Invalid " + label + " size");
         var data = ByteBuffer.wrap(Base64.getDecoder().decode(encoded));
         if (data.remaining() > bytes || data.remaining() % Long.BYTES != 0)
-            throw new IllegalArgumentException("Invalid paint batch");
+            throw new IllegalArgumentException("Invalid " + label);
         var unique = new LongLinkedOpenHashSet(data.remaining() / Long.BYTES);
         while (data.hasRemaining()) unique.add(data.getLong());
         return unique.toLongArray();
