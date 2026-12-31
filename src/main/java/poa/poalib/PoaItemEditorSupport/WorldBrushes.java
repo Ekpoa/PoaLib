@@ -14,8 +14,12 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 final class WorldBrushes {
+    private static final Pattern BLOCK_MATERIAL = Pattern.compile(
+            "(?:[a-z0-9_.-]+:)?[a-z0-9_/.-]+(?:\\[[a-z0-9_]+=[a-z0-9_-]+(?:,[a-z0-9_]+=[a-z0-9_-]+)*\\])?");
+
     enum Tool {
         PAINT("worldedit.brush.sphere"),
         ELEVATE("worldedit.brush.height"),
@@ -51,6 +55,10 @@ final class WorldBrushes {
                         && (long) x * x + (long) y * y + (long) z * z <= (long) radius * radius + radius;
             };
         }
+    }
+
+    static int extent(int radius) {
+        return radius == 1 ? 0 : radius;
     }
 
     private static final BlockVector3[] FACES = {
@@ -124,8 +132,8 @@ final class WorldBrushes {
     }
 
     static String material(String material) {
-        if (material.length() > 64 || !material.matches("[a-z0-9_.:-]+"))
-            throw new IllegalArgumentException("Invalid brush material");
+        if (material.length() > 512 || !BLOCK_MATERIAL.matcher(material).matches())
+            throw new IllegalArgumentException("Invalid block material");
         return material;
     }
 
@@ -178,8 +186,9 @@ final class WorldBrushes {
         int radius = stroke.radius();
         boolean raise = stroke.tool() == Tool.ELEVATE;
         BaseBlock air = BlockTypes.AIR.getDefaultState().toBaseBlock();
-        for (int x = Math.max(-radius, area.minX() - center.x()); x <= Math.min(radius, area.maxX() - center.x()); x++) {
-            for (int z = Math.max(-radius, area.minZ() - center.z()); z <= Math.min(radius, area.maxZ() - center.z()); z++) {
+        int extent = extent(radius);
+        for (int x = Math.max(-extent, area.minX() - center.x()); x <= Math.min(extent, area.maxX() - center.x()); x++) {
+            for (int z = Math.max(-extent, area.minZ() - center.z()); z <= Math.min(extent, area.maxZ() - center.z()); z++) {
                 double distance = Math.hypot(x, z);
                 if (stroke.shape() == Shape.CUBE) distance = Math.max(Math.abs(x), Math.abs(z));
                 if (stroke.shape() == Shape.OCTAHEDRON) distance = (long) Math.abs(x) + Math.abs(z);
@@ -226,11 +235,12 @@ final class WorldBrushes {
     private static void volumeBrush(Extent blocks, FaweWorldEditor.Area area, Stroke stroke, BlockVector3 center,
                                     BaseBlock paint, Map<BlockVector3, BaseBlock> changes, WorldEditMasks.Bound masks) {
         int radius = stroke.radius();
+        int extent = extent(radius);
         double radiusSq = (double) radius * radius + radius;
-        for (int y = Math.max(-radius, area.minY() - center.y()); y <= Math.min(radius, area.maxY() - 1 - center.y()); y++) {
+        for (int y = Math.max(-extent, area.minY() - center.y()); y <= Math.min(extent, area.maxY() - 1 - center.y()); y++) {
             if (stroke.shape() == Shape.DISC && y != 0) continue;
-            for (int z = Math.max(-radius, area.minZ() - center.z()); z <= Math.min(radius, area.maxZ() - center.z()); z++) {
-                for (int x = Math.max(-radius, area.minX() - center.x()); x <= Math.min(radius, area.maxX() - center.x()); x++) {
+            for (int z = Math.max(-extent, area.minZ() - center.z()); z <= Math.min(extent, area.maxZ() - center.z()); z++) {
+                for (int x = Math.max(-extent, area.minX() - center.x()); x <= Math.min(extent, area.maxX() - center.x()); x++) {
                     long distanceSq = (long) x * x + (long) y * y + (long) z * z;
                     if (stroke.shape() == Shape.CUBE) {
                         long edge = Math.max(Math.abs(x), Math.max(Math.abs(y), Math.abs(z)));

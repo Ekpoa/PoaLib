@@ -48,6 +48,8 @@ final class EditorRequests {
                     result.addProperty("worldEditModelPreviews", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditBoxRotation", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditMagicSelection", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditMagicReplace", worldEditor != null && worldEditor.available());
+                    result.addProperty("worldEditBlockStates", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditMultiPlace", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditClipboardOptions", worldEditor != null && worldEditor.available());
                     result.addProperty("worldEditServerSchematics", worldEditor != null && worldEditor.serverSchematicsAllowed(player));

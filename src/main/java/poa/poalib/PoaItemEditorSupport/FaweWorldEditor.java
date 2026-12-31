@@ -264,17 +264,22 @@ final class FaweWorldEditor {
                     });
                 };
             }
-            case "delete_points" -> {
+            case "delete_points", "replace_points" -> {
                 long[] points = readPoints(json.get("points").getAsString(), MAX_SELECTION_VOLUME, "magic selection");
+                boolean replace = action.equals("replace_points");
+                String material = replace ? WorldBrushes.material(json) : null;
                 yield player -> {
-                    require(player, "worldedit.region.set");
-                    return work(player, (state, actor, world, area) ->
-                            changed(actor, world, area.withoutViewRestriction(), "Clear magic selection", edit -> {
-                                Map<BlockVector3, BaseBlock> blocks = new LinkedHashMap<>();
-                                BaseBlock air = BlockTypes.AIR.getDefaultState().toBaseBlock();
-                                for (long key : points) blocks.put(unpackPoint(key), air);
-                                return blocks;
-                            }));
+                    require(player, replace ? "worldedit.region.replace" : "worldedit.region.set");
+                    return work(player, (state, actor, world, area) -> {
+                        BaseBlock target = replace ? WorldBrushes.editMaterial(actor, world, material)
+                                : BlockTypes.AIR.getDefaultState().toBaseBlock();
+                        return changed(actor, world, area.withoutViewRestriction(),
+                                replace ? "Replace magic selection" : "Clear magic selection", edit -> {
+                                    Map<BlockVector3, BaseBlock> blocks = new LinkedHashMap<>();
+                                    for (long key : points) blocks.put(unpackPoint(key), target);
+                                    return blocks;
+                                });
+                    });
                 };
             }
             case "ghost_section" -> {
@@ -384,7 +389,9 @@ final class FaweWorldEditor {
                 boolean replace = action.equals("replace_box");
                 String material = analyze ? "" : WorldBrushes.material(json);
                 String from = replace ? json.get("from").getAsString() : "";
-                if (replace && !from.matches("[a-z0-9_.-]+:[a-z0-9_/.-]+"))
+                boolean matchState = from.contains("[");
+                if (matchState) WorldBrushes.material(from);
+                else if (replace && !from.matches("[a-z0-9_.-]+:[a-z0-9_/.-]+"))
                     throw new IllegalArgumentException("Invalid source block");
                 yield player -> {
                     require(player, analyze ? "worldedit.analysis.distr" : replace ? "worldedit.region.replace" : "worldedit.region.set");
@@ -396,7 +403,11 @@ final class FaweWorldEditor {
                             Map<BlockVector3, BaseBlock> changes = new LinkedHashMap<>();
                             var rules = masks.bind(edit, edit);
                             for (BlockVector3 point : new CuboidRegion(world, selection.min(), selection.max())) {
-                                if (replace && !edit.getBlock(point).getBlockType().id().equals(from)) continue;
+                                if (replace) {
+                                    var before = edit.getBlock(point);
+                                    if (matchState ? !ToolMask.stateMatches(before.getAsString(), from)
+                                            : !before.getBlockType().id().equals(from)) continue;
+                                }
                                 if (rules.source().test(point) && rules.destination().test(point))
                                     changes.put(point.toImmutable(), target);
                             }
@@ -473,7 +484,9 @@ final class FaweWorldEditor {
                 };
             }
             case "paint_biomes" -> {
-                String biomeId = WorldBrushes.material(json.get("biome").getAsString());
+                String biomeId = json.get("biome").getAsString();
+                if (biomeId.length() > 64 || !biomeId.matches("[a-z0-9_.:-]+"))
+                    throw new IllegalArgumentException("Invalid biome ID");
                 long[] points = paintPoints(json.get("points").getAsString());
                 boolean vertical = json.get("vertical").getAsBoolean();
                 var masks = WorldEditMasks.read(json);
@@ -1386,7 +1399,7 @@ final class FaweWorldEditor {
                 var previous = edit.getFullBlock(point);
                 if (previous.getNbtReference() != null || (!affectsAir && previous.getBlockType().getMaterial().isAir())) continue;
                 if (surfaceChecks.get(i) && !WorldBrushes.hasExposedFace(edit, area, point)) continue;
-                var target = copyProperties
+                var target = copyProperties && !palette.materials().get(index).contains("[")
                         ? matchedStates.get(index).computeIfAbsent(previous.toImmutableState(), source -> copyPaintProperties(paint, source))
                         : paint;
                 if (!WorldEditHistory.matches(previous, target))

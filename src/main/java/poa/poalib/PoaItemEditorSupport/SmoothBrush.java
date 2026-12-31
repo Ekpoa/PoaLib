@@ -104,6 +104,7 @@ final class SmoothBrush {
         var air = BlockTypes.AIR.getDefaultState().toBaseBlock();
         for (int i = 0; i < candidates.size(); i++) {
             var candidate = candidates.get(i);
+            if (radius == 1 && !candidate.point().equals(center)) continue;
             if (i < targetCount && !candidate.solid() && options.mode() != Mode.MELT) {
                 changes.put(candidate.point(), materials[candidate.cell()]);
             } else if (i >= targetCount && candidate.solid() && options.mode() != Mode.GROW) {
@@ -142,7 +143,7 @@ final class SmoothBrush {
         blur(density, workspace, side, plane, weights, halo);
         var replacement = options.weld() ? material : BlockTypes.AIR.getDefaultState().toBaseBlock();
         for (int i = 0; i < workspace.length; i++) {
-            if (workspace[i] < options.threshold()) continue;
+            if ((radius == 1 && i != workspace.length / 2) || workspace[i] < options.threshold()) continue;
             var point = center.add(i % side - edge, i / plane - edge, i / side % side - edge);
             if (!area.contains(point) || changes.containsKey(point) || !masks.destination().test(point)) continue;
             var state = blocks.getFullBlock(point);

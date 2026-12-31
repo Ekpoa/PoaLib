@@ -28,9 +28,10 @@ final class SculptBrush {
                      Map<BlockVector3, BaseBlock> changes, WorldBrushes.Shape shape,
                      BlockVector3 center, int radius, Options options) {
         var air = BlockTypes.AIR.getDefaultState().toBaseBlock();
-        for (int y = -radius; y <= radius; y++) {
-            for (int z = -radius; z <= radius; z++) {
-                for (int x = -radius; x <= radius; x++) {
+        int extent = WorldBrushes.extent(radius);
+        for (int y = -extent; y <= extent; y++) {
+            for (int z = -extent; z <= extent; z++) {
+                for (int x = -extent; x <= extent; x++) {
                     if (!shape.contains(x, y, z, radius)) continue;
                     var point = center.add(x, y, z);
                     if (!area.contains(point) || !WorldBrushes.hasExposedFace(blocks, area, point)

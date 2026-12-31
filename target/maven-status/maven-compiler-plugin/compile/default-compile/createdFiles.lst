@@ -1,11 +1,14 @@
 poa\poalib\wurstsupport\PoaStatisticManager$1.class
 poa\poalib\packetutil\poask\guardian\GuardianBeam12111.class
+poa\poalib\PoaItemEditorSupport\ServerSchematics.class
 poa\poalib\advancements\AdvancementTree$Frame.class
 poa\poalib\PoaItemEditorSupport\WorldEditHistory$Changes.class
 poa\poalib\entity\SpawnEntity.class
 poa\poalib\wurstsupport\PoaEnchantManager.class
 poa\poalib\blockutil\Locations.class
+poa\poalib\PoaItemEditorSupport\ServerSchematics$Browser.class
 poa\poalib\advancements\AdvancementToast$ToastBuilder.class
+poa\poalib\PoaItemEditorSupport\WorldEditHistory$EntityDelta.class
 poa\poalib\PoaItemEditorSupport\SculptBrush$Options.class
 poa\poalib\PoaItemEditorSupport\WorldEditHistory$Delta.class
 poa\poalib\items\Attributes.class
@@ -25,7 +28,9 @@ poa\poalib\nmsrelated\RefreshChunks.class
 poa\poalib\math\Cardial$Cardinal.class
 poa\poalib\PoaItemEditorSupport\LargeMessage$Outgoing.class
 poa\poalib\PoaItemEditorSupport\building\StairSculpt$Surface.class
+poa\poalib\PoaItemEditorSupport\ServerSchematics$DirectoryWork.class
 poa\poalib\wurstsupport\PoaGiveManager.class
+poa\poalib\PoaItemEditorSupport\FaweWorldEditor$4.class
 poa\poalib\PoaItemEditorSupport\SmoothBrush$Mode.class
 poa\poalib\PoaItemEditorSupport\WorldBrushes$Stroke.class
 poa\poalib\worldguard\events\RegionChangeEvent.class
@@ -117,6 +122,7 @@ poa\poalib\wurstsupport\PoaJumpManager.class
 poa\poalib\worldguard\WorldGuard.class
 poa\poalib\packetutil\persistentfakeblock\PersistentFakeBlock.class
 poa\poalib\PoaItemEditorSupport\ServerDisplayBackend.class
+poa\poalib\SpectatorHeads$Head.class
 poa\poalib\nmsrelated\SetFast.class
 poa\poalib\PoaItemEditorSupport\DisplayGroup$ViewAngles.class
 poa\poalib\advancements\AdvancementTree$NodeBuilder.class
@@ -141,6 +147,8 @@ poa\poalib\PoaItemEditorSupport\ServerArmorStandBackend.class
 poa\poalib\packetutil\poask\packets\Metadata12111.class
 poa\poalib\PoaItemEditorSupport\SmoothBrush$Candidate.class
 poa\poalib\advancements\AdvancementTree.class
+poa\poalib\SpectatorHeads.class
+poa\poalib\PoaItemEditorSupport\ServerSchematics$Target.class
 poa\poalib\advancements\AdvancementToast.class
 poa\poalib\packetutil\poask\util\Components12111.class
 poa\poalib\webooks\DiscordWebhook$EmbedObject$Footer.class
@@ -148,6 +156,7 @@ poa\poalib\packetutil\poask\util\FetchSkin12111.class
 poa\poalib\PoaItemEditorSupport\building\TinkerRules$Point.class
 poa\poalib\PoaItemEditorSupport\SculptBrush$1.class
 poa\poalib\PoaItemEditorSupport\ToolMask.class
+poa\poalib\PoaItemEditorSupport\FaweWorldEditor$3.class
 poa\poalib\packetutil\poask\util\EntityFromID12111.class
 poa\poalib\PoaItemEditorSupport\building\StairSculpt$1.class
 poa\poalib\PoaItemEditorSupport\DisplayBackend.class
