@@ -48,7 +48,7 @@ final class WorldEditHistory {
     record EntityDelta(UUID id, Vector3 position, float yaw, float pitch, BaseEntity state) {}
     record Changes(List<Delta> blocks, List<BiomeDelta> biomes, List<EntityDelta> entities) {}
 
-    private static final int MAX_POINTS = 262_144;
+    static final int MAX_POINTS = 262_144;
     private static final int MAX_BINARY = 12 * 1024 * 1024;
     private static final int MAX_TAG = 4 * 1024 * 1024;
     private static final int IV_BYTES = 12;

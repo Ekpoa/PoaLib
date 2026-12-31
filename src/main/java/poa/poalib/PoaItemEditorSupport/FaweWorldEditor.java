@@ -363,6 +363,7 @@ final class FaweWorldEditor {
                 boolean replaceBlocks = move || !json.has("replaceBlocks") || json.get("replaceBlocks").getAsBoolean();
                 boolean entities = !move && json.has("entities") && json.get("entities").getAsBoolean();
                 boolean consume = json.has("consume") && json.get("consume").getAsBoolean();
+                boolean batchHistory = !move && json.has("batchHistory") && json.get("batchHistory").getAsBoolean();
                 boolean flip = json.has("flip") && json.get("flip").getAsBoolean();
                 var masks = WorldEditMasks.read(json);
                 int turns = json.has("turns") ? json.get("turns").getAsBigDecimal().intValueExact() : 0;
@@ -378,7 +379,7 @@ final class FaweWorldEditor {
                     boolean pasteImportedNbt = player.hasPermission("worldedit.setnbt");
                     return work(player, (state, actor, world, area) ->
                             place(state, actor, world, area.withoutViewRestriction(), clipboardId, target, move, includeAir, pasteImportedNbt,
-                                    replaceBlocks, entities, turns, flip, orientation, masks, consume));
+                                    replaceBlocks, entities, turns, flip, orientation, masks, consume, batchHistory));
                 };
             }
             case "fill_box", "replace_box", "analyze_box" -> {
@@ -893,7 +894,7 @@ final class FaweWorldEditor {
     private JsonElement place(State state, BukkitPlayer actor, World world, Area area, UUID id, BlockVector3 target,
                              boolean move, boolean includeAir, boolean pasteImportedNbt, boolean replaceBlocks,
                              boolean pasteEntities, int turns, boolean flip, BoxOrientation orientation,
-                             WorldEditMasks masks, boolean consume) throws IOException, WorldEditException {
+                             WorldEditMasks masks, boolean consume, boolean batchHistory) throws IOException, WorldEditException {
         Clipboard clipboard = clipboard(state, id);
         var retained = state.retained.get(id);
         boolean imported = retained == null ? state.imported : retained.imported();
@@ -990,7 +991,7 @@ final class FaweWorldEditor {
                             entityTransform(orientation, flip ? mirror.concatenate(transform) : transform),
                             !imported || pasteImportedNbt)
                     : List.<WorldEditHistory.EntityDelta>of();
-            result = apply(actor, area, edit, blockChanges(area, edit, plan, null), action, entities);
+            result = apply(actor, area, edit, blockChanges(area, edit, plan, null), action, entities, batchHistory);
         }
         if (move) state.source = null;
         if (consume && result.get("complete").getAsBoolean()) state.release(id);
@@ -1501,39 +1502,41 @@ final class FaweWorldEditor {
 
     private JsonObject apply(BukkitPlayer actor, Area area, EditSession edit, List<WorldEditHistory.Delta> changes,
                              String action) throws IOException {
-        return apply(actor, area, edit, changes, action, List.of());
+        return apply(actor, area, edit, changes, action, List.of(), false);
     }
 
     private JsonObject apply(BukkitPlayer actor, Area area, EditSession edit, List<WorldEditHistory.Delta> changes,
-                             String action, List<WorldEditHistory.EntityDelta> entities) throws IOException {
+                             String action, List<WorldEditHistory.EntityDelta> entities, boolean batchHistory) throws IOException {
         checkLimit(actor, changes.size() + entities.size());
         checkHistoryNbt(actor, changes);
-        String sealed = history.seal(actor.getUniqueId(), area.worldId(), changes, entities);
+        boolean batched = batchHistory && entities.isEmpty() && changes.size() > WorldEditHistory.MAX_POINTS;
+        var sealed = sealHistory(actor, area, changes, entities, batched);
         var applied = new ArrayList<WorldEditHistory.Delta>(changes.size());
-        for (var delta : changes) {
-            if (edit.setBlock(delta.position(), delta.after())) applied.add(delta);
-            else break;
-        }
-        boolean complete = applied.size() == changes.size();
-        boolean containerPlaced = applied.stream().anyMatch(delta -> delta.after().getBlockType().getMaterial().hasContainer());
-        if (containerPlaced) {
-            // A newly placed block entity can receive default data during the FAWE flush.
-            edit.flushQueue();
-            for (int index = 0; index < applied.size(); index++) {
-                var delta = applied.get(index);
-                if (delta.after().getBlockType().getMaterial().hasContainer()) {
-                    var actual = edit.getFullBlock(delta.position());
-                    applied.set(index, new WorldEditHistory.Delta(delta.position(), delta.before(), actual));
+        var spawned = new ArrayList<WorldEditHistory.EntityDelta>();
+        boolean complete;
+        try {
+            for (var delta : changes) {
+                if (edit.setBlock(delta.position(), delta.after())) applied.add(delta);
+                else break;
+            }
+            complete = applied.size() == changes.size();
+            boolean containerPlaced = applied.stream().anyMatch(delta -> delta.after().getBlockType().getMaterial().hasContainer());
+            if (containerPlaced) {
+                // A newly placed block entity can receive default data during the FAWE flush.
+                edit.flushQueue();
+                for (int index = 0; index < applied.size(); index++) {
+                    var delta = applied.get(index);
+                    if (delta.after().getBlockType().getMaterial().hasContainer()) {
+                        var actual = edit.getFullBlock(delta.position());
+                        applied.set(index, new WorldEditHistory.Delta(delta.position(), delta.before(), actual));
+                    }
                 }
             }
-        }
-        var spawned = new ArrayList<WorldEditHistory.EntityDelta>();
-        try {
             if (complete && !entities.isEmpty()) spawnEntities(edit, entities, spawned);
             if (!complete || containerPlaced || spawned.size() != entities.size())
-                sealed = history.seal(actor.getUniqueId(), area.worldId(), applied, spawned);
+                sealed = sealHistory(actor, area, applied, spawned, batched);
         } catch (IOException | RuntimeException error) {
-            if (!entities.isEmpty()) {
+            if (batched || !entities.isEmpty()) {
                 rollbackSpawned(edit, spawned, area.worldId());
                 for (var delta : applied.reversed()) edit.setBlock(delta.position(), delta.before());
             }
@@ -1548,8 +1551,30 @@ final class FaweWorldEditor {
             if (spawned.size() < entities.size()) message += " (" + (entities.size() - spawned.size()) + " rejected by FAWE)";
         }
         result.addProperty("message", message);
-        if (sealed != null) result.addProperty("history", sealed);
+        if (sealed.size() == 1) result.add("history", sealed.get(0));
+        else if (!sealed.isEmpty()) result.add("histories", sealed);
         return result;
+    }
+
+    private JsonArray sealHistory(BukkitPlayer actor, Area area, List<WorldEditHistory.Delta> changes,
+                                  List<WorldEditHistory.EntityDelta> entities, boolean batched) throws IOException {
+        var tokens = new JsonArray();
+        if (!batched) {
+            String token = history.seal(actor.getUniqueId(), area.worldId(), changes, entities);
+            if (token != null) tokens.add(token);
+            return tokens;
+        }
+
+        // Leave room for JSON framing and the rest of the paste response.
+        long bytes = 1024;
+        for (int start = 0; start < changes.size(); start += WorldEditHistory.MAX_POINTS) {
+            int end = Math.min(changes.size(), start + WorldEditHistory.MAX_POINTS);
+            String token = history.seal(actor.getUniqueId(), area.worldId(), changes.subList(start, end), List.of());
+            bytes += token.length() + 3L;
+            if (bytes > LargeMessage.MAX_BYTES) throw new IOException("Paste history exceeds the response size limit");
+            tokens.add(token);
+        }
+        return tokens;
     }
 
     private static void spawnEntities(EditSession edit, List<WorldEditHistory.EntityDelta> entities,
