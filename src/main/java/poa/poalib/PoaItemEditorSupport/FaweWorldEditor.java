@@ -1651,8 +1651,7 @@ final class FaweWorldEditor {
                 if (!area.insideWorld(point)) throw new IllegalArgumentException("History intersects the world border or build height");
                 if (regions != null && !regions.contains(point))
                     throw new IllegalArgumentException("History intersects a protected region");
-                var expected = undo ? delta.after() : delta.before();
-                if (!WorldEditHistory.matches(edit.getFullBlock(point), expected))
+                if (!undo && !WorldEditHistory.matches(edit.getFullBlock(point), delta.before()))
                     throw new IllegalArgumentException("The world has changed since this edit");
             }
             for (var entity : entities) {
@@ -1674,9 +1673,13 @@ final class FaweWorldEditor {
             var applied = new ArrayList<WorldEditHistory.Delta>();
             try {
                 for (var delta : deltas) {
-                    if (!edit.setBlock(delta.position(), undo ? delta.before() : delta.after()))
+                    var point = delta.position();
+                    var target = undo ? delta.before() : delta.after();
+                    var previous = undo ? edit.getFullBlock(point) : delta.before();
+                    if (undo && WorldEditHistory.matches(previous, target)) continue;
+                    if (!edit.setBlock(point, target))
                         throw new IllegalStateException("FAWE rejected the history replay");
-                    applied.add(delta);
+                    applied.add(undo ? new WorldEditHistory.Delta(point, previous, target) : delta);
                 }
                 if (!undo && !entities.isEmpty()) {
                     spawnEntities(edit, entities, spawned);
@@ -1684,7 +1687,7 @@ final class FaweWorldEditor {
                 }
             } catch (RuntimeException error) {
                 rollbackSpawned(edit, spawned, area.worldId());
-                for (var delta : applied.reversed()) edit.setBlock(delta.position(), undo ? delta.after() : delta.before());
+                for (var delta : applied.reversed()) edit.setBlock(delta.position(), delta.before());
                 if (!removed.isEmpty()) spawnEntities(edit, removed, new ArrayList<>());
                 throw error;
             }
